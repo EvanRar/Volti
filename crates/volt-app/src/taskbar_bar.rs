@@ -434,7 +434,7 @@ fn desired_bar_dip_width(style: WidgetStyle, count: usize) -> f32 {
         WidgetStyle::Inline => n * 70.0 + (n - 1.0) * 12.0,
         WidgetStyle::Fill => n * 28.0 + (n - 1.0) * 14.0,
         WidgetStyle::Ring => n * 30.0 + (n - 1.0) * 12.0,
-        WidgetStyle::Array => n * 38.0 + (n - 1.0) * 10.0,
+        WidgetStyle::Array => n * 34.0 + (n - 1.0) * 8.0 + 12.0,
         WidgetStyle::Numeric => n * 48.0 + (n - 1.0) * 10.0,
         _ => n * 70.0 + (n - 1.0) * 12.0,
     };

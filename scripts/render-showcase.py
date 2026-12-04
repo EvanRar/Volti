@@ -84,7 +84,7 @@ def render_hero(lang: str) -> str:
         else "Wireless Peripheral Battery,<br><span class='grad-text'>Native to Windows 11.</span>"
     )
     brand_label = "Volti · 伏微" if zh else "Volti"
-    ver_pill = "v0.2.2 · GPL-3.0 · Pure Rust + Direct2D"
+    ver_pill = "v0.2.3 · GPL-3.0 · Pure Rust + Direct2D"
     sub = (
         "纯 Rust + Direct2D 原生打造，面向鼠标、键盘、耳机、手柄、音箱等无线外设；全面兼容 2.4GHz、蓝牙、星闪、Xbox 协议与自定义 INI 规则。"
         if zh
@@ -684,10 +684,25 @@ def render_themes(lang: str) -> str:
             <svg width="18" height="18" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" stroke="rgba(255,255,255,0.18)" stroke-width="2.2" fill="none"/><circle cx="12" cy="12" r="9.5" stroke="#38BDF8" stroke-width="2.2" stroke-dasharray="44 62" stroke-linecap="round" fill="none" transform="rotate(-90 12 12)"/><rect x="7" y="8.5" width="10" height="7" rx="1.5" stroke="#F3F4F6" stroke-width="1.2" fill="none"/></svg>
           </span>
         </div>
-        <!-- Array: segmented numeric array with 1px dividers (matches upgraded widgets.rs:134) -->
+        <!-- Array: rounded glass pill with top mini icon + bottom colored digit + 1px dividers (matches widgets.rs) -->
         <div class="bar-chip">
           <span class="bar-chip-name">{bar_names[3]}</span>
-          <span class="bar-preview"><span class="tnum" style="color:#2ECC71;">95</span><span class="arr-div"></span><span class="tnum" style="color:#38BDF8;">78⚡</span><span class="arr-div"></span><span class="tnum" style="color:#F59E0B;">24</span></span>
+          <span class="bar-preview" style="background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.12);border-radius:7px;padding:3px 7px;gap:6px;">
+            <span style="display:inline-flex;flex-direction:column;align-items:center;line-height:1.0;gap:1px;">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.88)" stroke-width="1.6"><rect x="6.5" y="3" width="11" height="18" rx="5.5"/><path d="M12 6.5v3" stroke-linecap="round"/></svg>
+              <span class="tnum" style="color:#2ECC71;font-size:11px;font-weight:700;">95</span>
+            </span>
+            <span class="arr-div" style="height:18px;"></span>
+            <span style="display:inline-flex;flex-direction:column;align-items:center;line-height:1.0;gap:1px;">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.88)" stroke-width="1.6"><rect x="3" y="6.5" width="18" height="11" rx="2.5"/></svg>
+              <span class="tnum" style="color:#38BDF8;font-size:11px;font-weight:700;">78⚡</span>
+            </span>
+            <span class="arr-div" style="height:18px;"></span>
+            <span style="display:inline-flex;flex-direction:column;align-items:center;line-height:1.0;gap:1px;">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.88)" stroke-width="1.6"><path d="M4.5 13v-2a7.5 7.5 0 0 1 15 0v2"/><rect x="3.5" y="12" width="3" height="6" rx="1.4"/><rect x="17.5" y="12" width="3" height="6" rx="1.4"/></svg>
+              <span class="tnum" style="color:#F59E0B;font-size:11px;font-weight:700;">24</span>
+            </span>
+          </span>
         </div>
         <!-- Numeric: pure percentage row -->
         <div class="bar-chip" style="grid-column:span 2;">

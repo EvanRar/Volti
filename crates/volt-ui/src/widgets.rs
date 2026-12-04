@@ -132,52 +132,69 @@ pub fn draw_widget_style(
             }
         }
         WidgetStyle::Array => {
-            let slot_w = 38.0;
-            let gap = 10.0;
-            let mut x = r.x;
+            let pill = RectF::new(r.x, r.y + 1.5, r.width, (r.height - 3.0).max(28.0));
+            let pill_bg = if theme.is_dark {
+                Color::new(1.0, 1.0, 1.0, 0.08)
+            } else {
+                Color::new(1.0, 1.0, 1.0, 0.62)
+            };
+            canvas.fill_rounded_rect(pill, 7.5, pill_bg);
+            canvas.stroke_rounded_rect(pill, 7.5, 1.0, dpi, theme.stroke_subtle);
+
+            let slot_w = 34.0;
+            let gap = 8.0;
+            let mut x = pill.x + 6.0;
             for (idx, dev) in visible.into_iter().enumerate() {
                 if idx > 0 {
                     let div_x = x - gap * 0.5;
-                    let div_pad = ((r.height - 14.0) * 0.5).max(4.0);
                     canvas.draw_line_snapped(
-                        PointF::new(div_x, r.y + div_pad),
-                        PointF::new(div_x, r.bottom() - div_pad),
+                        PointF::new(div_x, pill.y + 6.5),
+                        PointF::new(div_x, pill.bottom() - 6.5),
                         1.0,
                         dpi,
                         theme.divider,
                     );
                 }
-                let text = dev.battery.format_short(false);
                 let col = if dev.connection_state == volt_model::ConnectionState::Offline {
                     theme.status_offline
                 } else {
                     theme.battery_vibrant_color(dev)
                 };
-                let charging = dev.power_state == PowerState::Charging;
-                let txt_rect = if charging {
-                    RectF::new(x, r.y, slot_w - 9.0, r.height)
+                let icon_col = if dev.connection_state == volt_model::ConnectionState::Offline {
+                    theme.status_offline
                 } else {
-                    RectF::new(x, r.y, slot_w, r.height)
+                    theme.text_primary.with_alpha(0.88)
                 };
+                let charging = dev.power_state == PowerState::Charging;
+                let icon_sz = 13.5;
+                let icon_x = x + (slot_w - icon_sz) * 0.5 - if charging { 2.5 } else { 0.0 };
+                draw_device_outline_icon(
+                    canvas,
+                    RectF::new(icon_x, pill.y + 3.5, icon_sz, icon_sz),
+                    dev.kind,
+                    icon_col,
+                    1.25,
+                );
+                if charging {
+                    draw_glyph(
+                        canvas,
+                        RectF::new(x + slot_w - 9.5, pill.y + 4.0, 8.5, 8.5),
+                        GlyphKind::ChargingBolt,
+                        col,
+                        1.2,
+                    );
+                }
+                let text = dev.battery.format_short(false);
                 canvas.draw_text(
                     &text,
-                    txt_rect,
-                    TextStyle::TaskbarDigit,
+                    RectF::new(x, pill.y + 17.0, slot_w, (pill.height - 18.0).max(14.0)),
+                    TextStyle::RingMedium,
                     col,
                     HAlign::Center,
                     VAlign::Center,
                     true,
                     false,
                 );
-                if charging {
-                    draw_glyph(
-                        canvas,
-                        RectF::new(x + slot_w - 9.5, r.y + (r.height - 9.5) * 0.5, 9.5, 9.5),
-                        GlyphKind::ChargingBolt,
-                        col,
-                        1.2,
-                    );
-                }
                 x += slot_w + gap;
             }
         }

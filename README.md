@@ -6,7 +6,7 @@
     纯 Rust + Direct2D 打造 · 覆盖鼠标 / 键盘 / 耳机 / 手柄 / 音箱 · 支持 2.4GHz / 蓝牙 / 星闪 / Xbox 等协议 · 静默常驻 <b>0% CPU</b>、<b>0.14 MB</b> 内存、<b>669 KB</b> 单文件即用
   </p>
   <p>
-    <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.2" src="https://img.shields.io/badge/release-v0.2.2-8CA3BE?style=flat-square" /></a>
+    <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.3" src="https://img.shields.io/badge/release-v0.2.3-8CA3BE?style=flat-square" /></a>
     <a href="LICENSE"><img alt="License GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0-007EC6?style=flat-square" /></a>
     <img alt="Platform Windows 10/11 x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-007EC6?style=flat-square" />
     <img alt="Binary 669 KB" src="https://img.shields.io/badge/size-669%20KB-44CC11?style=flat-square" />
@@ -42,7 +42,7 @@
 - **覆盖 7 类常用桌面外设**：支持鼠标、键盘、头戴耳机、入耳式耳机、游戏手柄、触控笔与无线音箱，各设备可单独配置图标、命名与预警阈值。
 - **即开即看的四种电量载体**：
   - **托盘图标**：默认以透明背景矢量 `V•` 标志静默常驻（悬停查看全部设备电量），也可在设置中切换「环形图标 / 渐变剪影 / 极简数字」及 `100% / 125% / 150%` 缩放，或开启多设备独立图标。
-  - **任务栏内联条 & 桌面浮窗**：内建 5 套任务栏样式（内联 / 填充 / 环形 / 横排数字阵列 / 纯数字）与桌面浮窗样式，点击直接弹出主面板，仅在全屏独占游戏/视频时自动避让。
+  - **任务栏内联条 & 桌面浮窗**：内建 5 套任务栏样式（内联 / 填充 / 环形 / 上图标下数值阵列胶囊 / 纯数字）与桌面浮窗样式，点击直接弹出主面板，仅在全屏独占游戏/视频时自动避让；右键托盘菜单提供 2 级高频快捷操作，系统设置采用三区卡片化布局（外观与主题 / 任务栏与托盘 / 通知与常规）。
   - **双模式主面板**：「简约（Min）」一眼扫全设备，「专业（Pro）」展示协议路径、实时轮询策略与预估续航，顶部一键切换；支持无边框原位中文输入法重命名。
 - **自适应轮询 + 智能免打扰**：根据电量区间与插线充电状态动态伸缩采样周期；`CfgMgr32` 零打开监听 USB 热插拔与息屏挂起；全屏应用时自动推迟普通低电提示，仅保留 `≤ 4%` 紧急预警。
 - **多协议直连 + 自定义规则扩展**：兼容 2.4GHz HID、Logitech HID++、蓝牙 BLE / Classic、Apple AirPods 邻近广播、星闪 NearLink、Xbox One GIP / Xbox 360 XInput，同时内置 `--probe` 抓包工具与免重编译 `devices.ini` 规则。
@@ -67,7 +67,7 @@
 
 ---
 
-## 实测性能与体积（v0.2.2）
+## 实测性能与体积（v0.2.3）
 
 以下数据均基于 Release 产物（`dist/volti.exe`，Windows 11 x64，16 逻辑核心实机测试）真实采样：
 
@@ -89,11 +89,11 @@
 
 前往 [**GitHub Releases**](https://github.com/EvanRar/Volti/releases/latest) 或 [**国内镜像下载（Gitee Releases）**](https://gitee.com/Evanr5/Volti/releases) 选择以下任一方式获取：
 
-1. **安装版（推荐）**：下载 **`Volti-Setup-v0.2.2-x64.exe`**
-   - 安装到 `%LOCALAPPDATA%\Programs\Volti`，**不弹出 UAC 权限框**；
+1. **安装版（推荐）**：下载 **`Volti-Setup-v0.2.3-x64.exe`**
+   - 安装到 `%LOCALAPPDATA%\Programs\Volti`，**不弹出 UAC 权限框**；内置「简体中文 / English」语言选择框（按区域设置自动预选中文）；
    - 自动优雅关闭旧版本后覆盖升级，用户配置 `%APPDATA%\Volti\config.ini` 完整保留；
    - 支持从「Windows 设置 → 应用 → 已安装的应用」一键干净卸载。
-2. **绿色便携版**：下载 **`Volti-v0.2.2-x64-portable.zip`** 或单个 **`volti.exe`**
+2. **绿色便携版**：下载 **`Volti-v0.2.3-x64-portable.zip`** 或单个 **`volti.exe`**
    - 解压即运行；如需完全便携规则文件，将 `devices.ini` 放在 `volti.exe` 同目录即可。
 
 > **关于 Windows SmartScreen 与内置更新**：
@@ -140,7 +140,7 @@ scripts/           # 图标生成、介绍图渲染、发布编译与一键打�
 需要 **Windows 10/11 x64**、**Rust 1.85+ (Edition 2024)** 与 **Visual Studio 2022+ C++ Build Tools**（含 Windows SDK `rc.exe`）；打包安装程序另需 **Inno Setup 6**：
 
 ```powershell
-# 1. 运行全套编译与单元测试（39 项核心/UI/契约测试）
+# 1. 运行全套编译与单元测试（41 项核心/UI/契约测试）
 cargo check --workspace
 cargo test --workspace
 

@@ -108,6 +108,7 @@ struct SharedState {
     display_is_off: bool,
     latest_devices: Vec<DeviceSnapshot>,
     latest_dnd: DndState,
+    latest_drain_rates: HashMap<String, u32>,
     pending_notifications: VecDeque<NotificationEvent>,
 }
 
@@ -285,6 +286,7 @@ struct HostAppState {
     hpower_notify: HPOWERNOTIFY,
     update_busy: bool,
     latest_update: Option<UpdateInfo>,
+    last_snapshot_at: Option<Instant>,
 }
 
 fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
@@ -295,6 +297,7 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
         display_is_off: false,
         latest_devices: Vec::new(),
         latest_dnd: DndState::Inactive,
+        latest_drain_rates: HashMap::new(),
         pending_notifications: VecDeque::new(),
     }));
     let stop_flag = Arc::new(AtomicBool::new(false));
@@ -419,6 +422,7 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
         hpower_notify,
         update_busy: false,
         latest_update: None,
+        last_snapshot_at: None,
     });
 
     unsafe {
@@ -478,9 +482,11 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
                 scheduler.update_after_poll(Instant::now(), &poll_res.devices, &policy_map);
 
                 {
+                    let rates = engine.learned_drain_rates();
                     let mut g = worker_shared.lock().unwrap();
                     g.latest_devices = poll_res.devices;
                     g.latest_dnd = dnd;
+                    g.latest_drain_rates = rates;
                     for ev in events {
                         g.pending_notifications.push_back(ev);
                     }
@@ -574,6 +580,17 @@ impl HostAppState {
             g.force_rescan = true;
         }
         if !self.wake_event.is_invalid() {
+            unsafe {
+                let _ = SetEvent(self.wake_event);
+            }
+        }
+    }
+
+    fn refresh_if_stale(&self) {
+        let stale = self
+            .last_snapshot_at
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(8));
+        if stale && !self.wake_event.is_invalid() {
             unsafe {
                 let _ = SetEvent(self.wake_event);
             }
@@ -708,11 +725,34 @@ unsafe extern "system" fn host_wnd_proc(
 
     match msg {
         WM_VOLT_SNAPSHOT_READY => {
-            let (devices, dnd, events) = {
+            let (devices, dnd, rates, events) = {
                 let mut g = st.shared.lock().unwrap();
                 let evs: Vec<NotificationEvent> = g.pending_notifications.drain(..).collect();
-                (g.latest_devices.clone(), g.latest_dnd, evs)
+                (
+                    g.latest_devices.clone(),
+                    g.latest_dnd,
+                    g.latest_drain_rates.clone(),
+                    evs,
+                )
             };
+            st.last_snapshot_at = Some(Instant::now());
+            let mut rates_changed = false;
+            for (id, rate) in rates {
+                let prefs = st.cfg.devices.entry(id).or_default();
+                if prefs
+                    .drain_rate_hundredths
+                    .is_none_or(|old| old.abs_diff(rate) >= 10)
+                {
+                    prefs.drain_rate_hundredths = Some(rate);
+                    rates_changed = true;
+                }
+            }
+            if rates_changed {
+                let _ = st.cfg.save_default();
+                if let Ok(mut g) = st.shared.lock() {
+                    g.cfg = st.cfg.clone();
+                }
+            }
             st.devices = devices;
             st.dnd_state = dnd;
             st.tray.sync(&st.devices, &st.cfg, st.taskbar_dpi);
@@ -823,6 +863,7 @@ unsafe extern "system" fn host_wnd_proc(
                         let _ = GetCursorPos(&mut pt);
                     }
                     let anchor_x = st.taskbar_bar.anchor_x_center().or((pt.x > 0).then_some(pt.x));
+                    st.refresh_if_stale();
                     st.flyout.toggle_at_anchor(anchor_x);
                 }
             } else if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
@@ -845,6 +886,7 @@ unsafe extern "system" fn host_wnd_proc(
             match wparam.0 {
                 BCMD_TOGGLE_FLYOUT => {
                     st.hide_context_menu();
+                    st.refresh_if_stale();
                     let ax = lparam.0 as i32;
                     st.flyout.toggle_at_anchor((ax > 0).then_some(ax));
                 }
@@ -863,7 +905,10 @@ unsafe extern "system" fn host_wnd_proc(
         }
         WM_VOLT_MENU_CMD => {
             match wparam.0 {
-                MCMD_OPEN_FLYOUT => st.flyout.show_at_anchor(false, st.taskbar_bar.anchor_x_center()),
+                MCMD_OPEN_FLYOUT => {
+                    st.refresh_if_stale();
+                    st.flyout.show_at_anchor(false, st.taskbar_bar.anchor_x_center());
+                }
                 MCMD_OPEN_SETTINGS => st.flyout.show_at_anchor(true, st.taskbar_bar.anchor_x_center()),
                 MCMD_REFRESH => st.trigger_rescan(),
                 MCMD_TOGGLE_BAR => {
@@ -983,6 +1028,7 @@ unsafe extern "system" fn host_wnd_proc(
         WM_VOLT_WIDGET_CMD => {
             match wparam.0 {
                 WCMD_OPEN_FLYOUT => {
+                    st.refresh_if_stale();
                     st.flyout.show_at_anchor(false, st.taskbar_bar.anchor_x_center());
                 }
                 WCMD_STYLE_CHANGED => {

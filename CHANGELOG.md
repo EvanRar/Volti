@@ -3,6 +3,16 @@
 All notable changes to **Volti · 伏微** are documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3] - 2026-12-04
+
+### Added & Improved
+- **Upgraded Array Taskbar Pill Style (`WidgetStyle::Array`)**: Rebuilt the Array taskbar bar into a rounded glass pill container with a crisp mini device icon on top, bold colored battery digits below, and 1px vertical dividers between devices.
+- **Crisp Redesigned Flyout & Menu Glyphs**: Replaced the header `Refresh`, `Settings` (6-tooth Fluent gear), and `Pin` icons with clean, larger (`18.5 DIP`), higher-contrast vector paths, and enlarged row chevrons for visual clarity.
+- **Visible & Persistent Endurance Estimation**: Displayed live `正在估算` / `Estimating` feedback in Pro overview rows, added a dedicated **预估续航** strip to the Device Detail card, accelerated initial estimates (`≥ 1%` drop over `≥ 5 min`), and persisted learned per-device `drain_rate` across restarts in `config.ini`.
+- **Rationalized Settings vs. Tray Menu Architecture**: Streamlined the tray right-click menu to 2 concise levels (Quick actions, Flyout mode, Taskbar bar styles `内联 / 填充 / 环形 / 阵列 / 纯数字`, Floating widget toggle, Settings, Updates, Exit), while organizing in-app Settings into 3 structured cards (**外观与主题** / **任务栏与托盘** / **通知与常规**) with a direct 5-option Taskbar Bar style selector.
+- **RongYuan `0x82` & Charging Detection Fixes**: Added `0x82` charging status queries for RongYuan F7 (`3151:5045`) dongles/mice, universal battery-rise charging inference, immediate fresh HID polling when opening the flyout after `> 8s` idle, and Chinese regional locale detection (`GetUserDefaultLCID`) for Gitee primary update routing.
+- **Installer Bilingual Selection Fix**: Switched Inno Setup to `LanguageDetectionMethod=locale`, `UsePreviousLanguage=no`, and `ShowLanguageDialog=yes` so `zh-CN` regional systems running English Windows UI still pre-select Simplified Chinese and offer the EN/ZH selector.
+
 ## [0.2.2] - 2026-12-04
 
 ### Added
