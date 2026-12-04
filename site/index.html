@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN" data-site-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Volti · 伏微 — Windows 11 原生轻量无线外设电量监控</title>
+  <meta name="description" content="Volti（伏微）是一款基于 Rust + Direct2D 打造的 Windows 11 原生无线外设电量监控工具：静默常驻 0% CPU、0.14 MB 内存、669 KB 单文件，支持 2.4GHz、蓝牙、星闪与手柄。">
+  <link rel="icon" type="image/svg+xml" href="assets/volti-icon.svg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="bg-aurora"></div>
+
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a class="nav-brand" href="#top">
+        <img src="assets/volti-icon-256.png" alt="Volti">
+        <span data-i18n="brandNav">Volti · 伏微</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#themes" data-i18n="navThemes">多主题展示</a>
+        <a href="#features" data-i18n="navFeatures">细节设计</a>
+        <a href="#protocols" data-i18n="navProtocols">外设支持</a>
+        <a href="#download" data-i18n="navDownload">下载安装</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="chip-btn" id="btnLang" type="button">EN</button>
+        <button class="chip-btn" id="btnSiteTheme" type="button" data-i18n="btnThemeDark">浅色网页</button>
+        <a class="btn-primary" href="https://github.com/EvanRar/Volti/releases/latest" target="_blank" rel="noopener" data-i18n="btnRelease">获取 v0.2.1</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top" class="container">
+    <section class="hero">
+      <div>
+        <div class="eyebrow" data-i18n="eyebrow">v0.2.1 · Pure Rust + Direct2D · GPL-3.0</div>
+        <h1 data-i18n-html="heroTitle">静默驻留任务栏的<br><span class="accent">无线外设电量中心</span></h1>
+        <p class="hero-sub" data-i18n="heroSub">
+          伏微（Volti）专为 Windows 11 原生打造。无 Chromium、无 WebView2、无常驻后端服务——开机冷启仅 85 ms，静默常驻仅 0.05–0.14 MB 私有工作集、0.0000% CPU，随时一眼掌握所有无线外设剩余电量。
+        </p>
+        <div class="hero-cta">
+          <a class="btn-primary" href="#download" data-i18n="ctaDownload">立即下载 Windows 版</a>
+          <a class="chip-btn" href="https://github.com/EvanRar/Volti" target="_blank" rel="noopener">GitHub · EvanRar/Volti</a>
+        </div>
+        <div class="hero-meta">
+          <div class="stat-pill"><strong class="tnum">0%</strong><span data-i18n="mCpu">空闲 CPU 占用</span></div>
+          <div class="stat-pill"><strong class="tnum">0.14 MB</strong><span data-i18n="mRam">常驻私有工作集</span></div>
+          <div class="stat-pill"><strong class="tnum">669 KB</strong><span data-i18n="mSize">独立单文件体积</span></div>
+          <div class="stat-pill"><strong class="tnum">30 ms</strong><span data-i18n="mBoot">热启动就绪时间</span></div>
+        </div>
+      </div>
+
+      <!-- Live Interactive Simulator -->
+      <div class="sim-wrap" id="simWrap" data-sim-surface="dark-acrylic">
+        <div class="sim-controls">
+          <div class="sim-ctrl-group" id="surfacePicker">
+            <button class="sim-pill active" data-surface="dark-acrylic" type="button" data-i18n="sDarkAcrylic">深色 Acrylic</button>
+            <button class="sim-pill" data-surface="light-acrylic" type="button" data-i18n="sLightAcrylic">浅色 Acrylic</button>
+            <button class="sim-pill" data-surface="light-mica" type="button" data-i18n="sLightMica">浅色 Mica</button>
+            <button class="sim-pill" data-surface="solid" type="button" data-i18n="sSolid">纯色</button>
+          </div>
+          <div class="sim-ctrl-group" id="trayPicker">
+            <button class="sim-pill active" data-tray="brand" type="button" data-i18n="tBrand">V• 默认</button>
+            <button class="sim-pill" data-tray="ring" type="button" data-i18n="tRing">环形</button>
+            <button class="sim-pill" data-tray="fill" type="button" data-i18n="tFill">剪影</button>
+            <button class="sim-pill" data-tray="num" type="button" data-i18n="tNum">数字</button>
+          </div>
+        </div>
+
+        <div class="win-flyout" id="winFlyout" data-surface="dark-acrylic">
+          <div class="wf-hdr">
+            <div class="wf-title" id="wfHeaderLeft">
+              <svg width="19" height="19" viewBox="0 0 64 64" fill="none">
+                <path d="M16 17L30.5 48.5C31.3 50.2 33.7 50.2 34.5 48.5L43 29.8" stroke="currentColor" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
+                <circle cx="48.5" cy="17.5" r="5.2" fill="#94B4D6"/>
+              </svg>
+              <span id="wfTitleText">Volti</span>
+            </div>
+            <div class="wf-seg" id="modeSeg">
+              <button type="button" data-mode="compact" data-i18n="modeMin">简约</button>
+              <button type="button" class="active" data-mode="pro" data-i18n="modePro">专业</button>
+            </div>
+          </div>
+          <div class="wf-rows" id="wfBody"></div>
+        </div>
+
+        <div class="sim-taskbar">
+          <span data-i18n="simHint">点击上方设备卡片可进入详情 · 体验真实交互</span>
+          <div class="sim-tray-badge">
+            <span id="simTrayPreview"></span>
+            <span class="tnum" style="opacity:0.78;">13:45</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="themes" class="section">
+      <div class="sec-head">
+        <h2 data-i18n="themesTitle">多种界面主题 · 透明矢量托盘 · 五套任务栏组件</h2>
+        <p data-i18n="themesSub">无论偏好深色沉稳或浅色通透，Volti 都能原生融于你的 Windows 11 桌面与壁纸风格。</p>
+      </div>
+      <div class="shot-frame">
+        <img id="imgThemes" src="assets/showcase-themes-zh.png" alt="Volti Multi-Theme Showcase">
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="sec-head">
+        <h2 data-i18n="bentoTitle">轻巧之外，把高频交互做到顺手</h2>
+        <p data-i18n="bentoSub">无弹窗原位中文输入法重命名、三级毛玻璃右键菜单、游戏全屏智能免打扰与硬件抓包扩展。</p>
+      </div>
+      <div class="shot-frame">
+        <img id="imgBento" src="assets/showcase-bento-zh.png" alt="Volti Feature Details">
+      </div>
+    </section>
+
+    <section id="protocols" class="section">
+      <div class="sec-head">
+        <h2 data-i18n="protoTitle">免驱动直连的无线外设生态</h2>
+        <p data-i18n="protoSub">内建多套原生硬件协议解码与系统标准接口，也支持零重新编译自定义扩充。</p>
+      </div>
+      <div class="proto-grid">
+        <div class="proto-card">
+          <h3 data-i18n="p1t">2.4GHz 无线接收器 & 星闪 NearLink</h3>
+          <p data-i18n="p1d">覆盖主流游戏鼠键与接收器私有 HID 协议，原生支持 Logitech HID++、Razer、ROG Omni、RongYuan F7 等协议解析。</p>
+        </div>
+        <div class="proto-card">
+          <h3 data-i18n="p2t">蓝牙 BLE / Classic & AirPods 广播</h3>
+          <p data-i18n="p2d">通过 PnP / GATT 实时追踪蓝牙键鼠与耳机电量，仅当 Apple 音频设备在线时按需开启低功耗邻近广播。</p>
+        </div>
+        <div class="proto-card">
+          <h3 data-i18n="p3t">无线手柄 & --probe 自定义扩展</h3>
+          <p data-i18n="p3d">支持 Xbox One GIP、Xbox 360 XInput 及多款第三方无线手柄；小众外设可通过 --probe 导出报告写入 devices.ini 即刻生效。</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="download" class="section">
+      <div class="sec-head">
+        <h2 data-i18n="dlTitle">下载 Volti · 伏微 v0.2.1</h2>
+        <p data-i18n="dlSub">无任何捆绑与后台广告进程，静态链接 libvcruntime（不依赖额外 VC++ 运行库）。</p>
+      </div>
+      <div class="dl-grid">
+        <div class="dl-card featured">
+          <div>
+            <h3 data-i18n="dl1t">标准安装程序（推荐）</h3>
+            <div class="dl-size">Volti-Setup-v0.2.1-x64.exe</div>
+            <p class="dl-desc" data-i18n="dl1d">Inno Setup Per-User 安装包，自动配置快捷方式与可选开机自启，无需管理员 UAC 权限。</p>
+          </div>
+          <a class="btn-primary" href="https://github.com/EvanRar/Volti/releases/latest" target="_blank" rel="noopener" data-i18n="dlBtn">前往 Release 下载</a>
+        </div>
+        <div class="dl-card">
+          <div>
+            <h3 data-i18n="dl2t">便携版单文件 EXE</h3>
+            <div class="dl-size">volti.exe · 669 KB</div>
+            <p class="dl-desc" data-i18n="dl2d">零依赖单个可执行文件，解压即运行，搭配内置 WinHTTP 更新器与 SHA-256 校验。</p>
+          </div>
+          <a class="chip-btn" href="https://github.com/EvanRar/Volti/releases/latest" target="_blank" rel="noopener" data-i18n="dlBtn2">获取单文件 / ZIP</a>
+        </div>
+        <div class="dl-card">
+          <div>
+            <h3 data-i18n="dl3t">SHA-256 校验与开源源码</h3>
+            <div class="dl-size">GPL-3.0-or-later · SHA256SUMS.txt</div>
+            <p class="dl-desc" data-i18n="dl3d">所有构件由 GitHub Actions 自动编译附带校验文件，可在设置页直接点击检查并升级。</p>
+          </div>
+          <a class="chip-btn" href="https://github.com/EvanRar/Volti" target="_blank" rel="noopener" data-i18n="dlBtn3">查看源码与校验</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer container">
+    <p data-i18n-html="footerText">
+      Volti（伏微）· GPL-3.0-or-later 开源软件 · <a href="https://github.com/EvanRar/Volti" target="_blank" rel="noopener">EvanRar/Volti</a>
+    </p>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
