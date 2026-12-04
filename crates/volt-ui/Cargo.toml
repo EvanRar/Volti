@@ -1,0 +1,24 @@
+[package]
+name = "volt-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+volt-model = { path = "../volt-model" }
+windows-numerics = { version = "0.101.0", default-features = false }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }

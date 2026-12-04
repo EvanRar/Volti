@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 132" fill="none">
+  <g transform="translate(88, 12)">
+    <rect x="4" y="4" width="84" height="84" rx="22" fill="#181C26" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1.5"/>
+    <path d="M25 27 L43 66 L58 35" stroke="#F4F6FA" stroke-width="7.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="63.5" cy="23.5" r="4.6" fill="#92B2D4"/>
+  </g>
+  <text x="198" y="75" fill="#F4F6FA" font-family="Segoe UI Variable Display, Segoe UI, Inter, -apple-system, BlinkMacSystemFont, sans-serif" font-size="60" font-weight="300" letter-spacing="1.5">volti</text>
+  <text x="260" y="114" text-anchor="middle" fill="#9BA6BA" font-family="Segoe UI, Inter, sans-serif" font-size="14" font-weight="500" letter-spacing="0.4">Stay powered. Stay focused.</text>
+</svg>

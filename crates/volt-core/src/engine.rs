@@ -1,0 +1,807 @@
+//! Unified Volt peripheral polling engine combining:
+//! - Zero-open `HotplugTracker` diffing + cross-process `Local\VoltHidPollMutex`
+//! - User custom `devices.ini` rules
+//! - Logitech HID++ (Unifying / Bolt / Lightspeed / G435 `0ADF`)
+//! - Unified 2-pass HID protocol table (`Octans` + `WDBM-CN` + GameSir G7 Pro + DualSense/Switch/Sony/etc.)
+//! - ATK N9 Pro/Ultra virtual COM serial reader
+//! - Standard HID Battery Usage fallback
+//! - Windows Bluetooth PNP/GATT + Apple AirPods/Beats BLE proximity watcher
+//! - Xbox One / Series / Elite / Licensed GIP (`Windows.Gaming.Input`)
+//! - Xbox 360 / XInput (`xinput1_4.dll` / `xinput9_1_0.dll`)
+
+use crate::battery::EnduranceTracker;
+use crate::bluetooth::enumerate_bluetooth_batteries;
+use crate::config::{AppConfig, default_rules_path};
+use crate::frame::RawReading;
+use crate::gamepad_os::{poll_gaming_input_batteries, poll_xinput_batteries};
+use crate::hid::{
+    HidHandle, HidInterfaceInfo, HotplugTracker, enumerate_hid_interfaces, infer_kind_from_group,
+};
+use crate::hidpp::poll_all_logitech;
+use crate::protocols::{
+    PROTOCOLS, broad_scan_candidates, matches_iface, query_broad_candidate, query_protocol_entry,
+};
+use crate::serial_atk::poll_atk_serial_headsets;
+use crate::user_rules::{UserRule, load_user_rules_from_file};
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+use volt_model::{
+    BatteryLevel, ConnectionKind, ConnectionState, DeviceSnapshot, Locale, PowerState,
+    RefreshPolicy,
+};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
+use windows::core::w;
+
+/// Graceful sleep retention for 2.4G RF dongles whose wireless device temporarily sleeps.
+const STALE_AFTER_SECS: u64 = 120;
+const OFFLINE_RETAIN_SECS: u64 = 300;
+
+struct HidMutexGuard {
+    handle: HANDLE,
+    locked: bool,
+}
+
+impl HidMutexGuard {
+    fn acquire_timeout(ms: u32) -> Self {
+        unsafe {
+            match CreateMutexW(None, false, w!("Local\\VoltiHidPollMutex")) {
+                Ok(h) if !h.is_invalid() => {
+                    let wr = WaitForSingleObject(h, ms);
+                    let locked = wr == WAIT_OBJECT_0 || wr == WAIT_ABANDONED;
+                    Self { handle: h, locked }
+                }
+                _ => Self {
+                    handle: HANDLE::default(),
+                    locked: false,
+                },
+            }
+        }
+    }
+}
+
+impl Drop for HidMutexGuard {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.handle.is_invalid() {
+                if self.locked {
+                    let _ = ReleaseMutex(self.handle);
+                }
+                let _ = CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CachedDevice {
+    last_raw: RawReading,
+    group_key: String,
+    last_seen: Instant,
+    is_present_now: bool,
+}
+
+#[derive(Debug)]
+pub struct PollResult {
+    pub devices: Vec<DeviceSnapshot>,
+    pub hid_iface_count: usize,
+    pub hotplug_rebuilt: bool,
+    pub elapsed_ms: u64,
+}
+
+pub struct VoltEngine {
+    start_instant: Instant,
+    hotplug: HotplugTracker,
+    cached_ifaces: Vec<HidInterfaceInfo>,
+    rules_loaded_at: Option<Instant>,
+    user_rules: Vec<UserRule>,
+    endurance: EnduranceTracker,
+    retained: HashMap<String, CachedDevice>,
+    broad_negative_cache: HashSet<String>,
+}
+
+impl Default for VoltEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VoltEngine {
+    pub fn new() -> Self {
+        Self {
+            start_instant: Instant::now(),
+            hotplug: HotplugTracker::default(),
+            cached_ifaces: Vec::new(),
+            rules_loaded_at: None,
+            user_rules: Vec::new(),
+            endurance: EnduranceTracker::new(),
+            retained: HashMap::new(),
+            broad_negative_cache: HashSet::new(),
+        }
+    }
+
+    fn refresh_user_rules_if_needed(&mut self, force: bool) {
+        let now = Instant::now();
+        let should_reload = force
+            || self
+                .rules_loaded_at
+                .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(30));
+        if should_reload {
+            self.user_rules = load_user_rules_from_file(&default_rules_path());
+            self.rules_loaded_at = Some(now);
+        }
+    }
+
+    pub fn poll_once(&mut self, cfg: &AppConfig, force_rescan: bool) -> PollResult {
+        let t0 = Instant::now();
+        self.refresh_user_rules_if_needed(force_rescan);
+
+        let hotplug_changed = self.hotplug.check_changed();
+        let rebuilt = force_rescan || hotplug_changed || self.cached_ifaces.is_empty();
+        if rebuilt {
+            self.cached_ifaces = enumerate_hid_interfaces();
+            self.broad_negative_cache.clear();
+        }
+
+        let mut readings: Vec<(RawReading, String)> = Vec::with_capacity(12);
+        let mut claimed_groups = vec![false; self.cached_ifaces.len()];
+
+        {
+            let _hid_guard = HidMutexGuard::acquire_timeout(200);
+
+            // 1. User-defined `devices.ini` rules take top priority.
+            if !self.user_rules.is_empty() {
+                for rule in &self.user_rules {
+                    for (idx, info) in self.cached_ifaces.iter().enumerate() {
+                        if claimed_groups[idx] || !rule.matches(info) {
+                            continue;
+                        }
+                        if let Some(mut r) = rule.query_iface(info, 90) {
+                            r.vid = info.vid;
+                            r.pid = info.pid;
+                            r.stable_id = format!(
+                                "rule:{:04x}:{:04x}:{}",
+                                info.vid, info.pid, info.group_key
+                            );
+                            readings.push((r, info.group_key.clone()));
+                            mark_group_claimed(&self.cached_ifaces, &info.group_key, &mut claimed_groups);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // 2. Logitech HID++ family (Unifying / Bolt / Lightspeed / G435).
+            for r in poll_all_logitech(&self.cached_ifaces, &mut claimed_groups) {
+                let gk = find_group_key_by_vid_pid(&self.cached_ifaces, r.vid, r.pid);
+                readings.push((r, gk));
+            }
+
+            // 3. Built-in 2-pass protocol table: exact PIDs first (Pass 0), wildcard PIDs second (Pass 1).
+            for pass in 0..2u8 {
+                for entry in PROTOCOLS {
+                    let is_wildcard = entry.pid == 0xFFFF;
+                    if (pass == 0 && is_wildcard) || (pass == 1 && !is_wildcard) {
+                        continue;
+                    }
+                    for (idx, info) in self.cached_ifaces.iter().enumerate() {
+                        if claimed_groups[idx] || !matches_iface(entry, info) {
+                            continue;
+                        }
+                        if let Some(r) = query_protocol_entry(entry, info, &self.cached_ifaces, 90) {
+                            readings.push((r, info.group_key.clone()));
+                            mark_group_claimed(
+                                &self.cached_ifaces,
+                                &info.group_key,
+                                &mut claimed_groups,
+                            );
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // 4. ATK N9 Pro / Ultra virtual COM serial headset.
+            let atk_readings = poll_atk_serial_headsets();
+            for r in atk_readings {
+                mark_vid_pid_claimed(&self.cached_ifaces, r.vid, r.pid, &mut claimed_groups);
+                let gk = find_group_key_by_vid_pid(&self.cached_ifaces, r.vid, r.pid);
+                readings.push((r, gk));
+            }
+
+            // 4b. Negative-cached `broad_scan` fallback for unlisted vendor HID peripherals (`usage_page >= 0xFF00`).
+            for idx in 0..self.cached_ifaces.len() {
+                if claimed_groups[idx] {
+                    continue;
+                }
+                let info = &self.cached_ifaces[idx];
+                if info.vid == 0
+                    || info.vid == 0x046D // Logitech covered by HID++ above
+                    || info.is_system_exclusive
+                    || info.usage_page < 0xFF00
+                    || (info.vid == 0x045E && info.pid == 0x0111) // Microsoft VHF virtual HID
+                    || info.vid == 0x04F3 // ELAN HIDI2C touchpad
+                    || self.broad_negative_cache.contains(&info.group_key)
+                {
+                    continue;
+                }
+                let candidates = broad_scan_candidates(info);
+                if candidates.is_empty() {
+                    continue;
+                }
+                let mut hit = false;
+                for &variant in candidates {
+                    if let Some(r) = query_broad_candidate(variant, info, &self.cached_ifaces) {
+                        readings.push((r, info.group_key.clone()));
+                        mark_group_claimed(
+                            &self.cached_ifaces,
+                            &info.group_key,
+                            &mut claimed_groups,
+                        );
+                        hit = true;
+                        break;
+                    }
+                }
+                if !hit {
+                    let has_more_in_group = self.cached_ifaces[idx + 1..].iter().any(|other| {
+                        other.group_key == info.group_key
+                            && other.usage_page >= 0xFF00
+                            && !other.is_system_exclusive
+                            && !broad_scan_candidates(other).is_empty()
+                    });
+                    if !has_more_in_group {
+                        self.broad_negative_cache.insert(info.group_key.clone());
+                    }
+                }
+            }
+
+            // 5. USB-IF standard HID Battery Usage fallback on remaining unclaimed interfaces.
+            for idx in 0..self.cached_ifaces.len() {
+                if claimed_groups[idx] {
+                    continue;
+                }
+                let info = &self.cached_ifaces[idx];
+                if info.feature_len == 0 {
+                    continue;
+                }
+                let Some(dev) = HidHandle::open(&info.path_wide, false, false) else {
+                    continue;
+                };
+                if let Some((pct, _sig, _up, _u)) = dev.read_std_battery() {
+                    let kind = infer_kind_from_group(info, &self.cached_ifaces)
+                        .unwrap_or(volt_model::DeviceKind::Mouse);
+                    let conn = if info.is_bluetooth {
+                        ConnectionKind::BluetoothLe
+                    } else {
+                        ConnectionKind::Dongle24G
+                    };
+                    let mut r = RawReading::new(kind, conn, "std_hid_battery");
+                    r.vid = info.vid;
+                    r.pid = info.pid;
+                    r.name = if !info.product.trim().is_empty() {
+                        info.product.trim().to_string()
+                    } else {
+                        format!("HID Peripheral ({:04X}:{:04X})", info.vid, info.pid)
+                    };
+                    r.brand = if !info.manufacturer.trim().is_empty() {
+                        info.manufacturer.trim().to_string()
+                    } else {
+                        "HID".to_string()
+                    };
+                    r.stable_id = format!("hidstd:{:04x}:{:04x}:{}", info.vid, info.pid, info.group_key);
+                    r.battery_percent = Some(pct);
+                    r.drop_when_missing = false;
+                    readings.push((r, info.group_key.clone()));
+                    mark_group_claimed(&self.cached_ifaces, &info.group_key, &mut claimed_groups);
+                }
+            }
+        }
+
+        // 6. Bluetooth PNP/GATT + Apple AirPods/Beats BLE.
+        let bt_readings = enumerate_bluetooth_batteries();
+        let mut bt_xbox_count = 0usize;
+        for r in bt_readings {
+            if r.kind == volt_model::DeviceKind::Gamepad && is_xbox_like_name(&r.name) {
+                bt_xbox_count += 1;
+            }
+            // Skip Bluetooth duplicate if exact same VID/PID was already read via finer HID++ / Sony USB/Dongle driver.
+            let already_hid = r.vid != 0
+                && r.pid != 0
+                && readings.iter().any(|(x, _)| x.vid == r.vid && x.pid == r.pid);
+            if !already_hid {
+                readings.push((r, String::new()));
+            }
+        }
+
+        // 7. Xbox One / Series / Elite / Licensed GIP (Windows.Gaming.Input).
+        let claimed_vid_pids: Vec<(u16, u16)> = readings
+            .iter()
+            .filter(|(r, _)| r.vid != 0 && r.pid != 0)
+            .map(|(r, _)| (r.vid, r.pid))
+            .collect();
+        let gip_res = poll_gaming_input_batteries(&claimed_vid_pids, &self.cached_ifaces);
+        for r in gip_res.readings {
+            readings.push((r, String::new()));
+        }
+
+        // 8. Xbox 360 / XInput (`xinput1_4.dll`), preserving mixed Xbox 360 + Xbox One pads while filtering echoes.
+        let covered_xbox_one_slots = gip_res.active_gip_count + bt_xbox_count;
+        for r in poll_xinput_batteries(covered_xbox_one_slots, gip_res.all_third_party) {
+            readings.push((r, String::new()));
+        }
+
+        // 9. Merge current poll into retention cache (300s sleep hold for RF 2.4G dongles).
+        let now = Instant::now();
+        for cached in self.retained.values_mut() {
+            cached.is_present_now = false;
+        }
+        for (mut raw, group_key) in readings {
+            if raw.stable_id.is_empty() {
+                continue;
+            }
+            let key = normalize_merge_key(&raw);
+            if raw.asleep && raw.battery_percent.is_none()
+                && let Some(prev) = self.retained.get(&key)
+            {
+                raw.battery_percent = prev.last_raw.battery_percent;
+            }
+            self.retained.insert(
+                key,
+                CachedDevice {
+                    last_raw: raw,
+                    group_key,
+                    last_seen: now,
+                    is_present_now: true,
+                },
+            );
+        }
+
+        // Prune expired or drop_when_missing entries (unless dongle group is still plugged in within retention window).
+        let active_groups: Vec<&str> = self
+            .cached_ifaces
+            .iter()
+            .map(|i| i.group_key.as_str())
+            .collect();
+        self.retained.retain(|_, c| {
+            if c.is_present_now {
+                return true;
+            }
+            if c.last_raw.drop_when_missing {
+                return false;
+            }
+            let elapsed = now.duration_since(c.last_seen).as_secs();
+            let dongle_still_plugged = !c.group_key.is_empty()
+                && active_groups.iter().any(|g| *g == c.group_key);
+            dongle_still_plugged && elapsed <= OFFLINE_RETAIN_SECS
+        });
+
+        let ts_secs = now.duration_since(self.start_instant).as_secs();
+        let mut snapshots: Vec<DeviceSnapshot> = Vec::with_capacity(self.retained.len());
+
+        for (id, cached) in &self.retained {
+            let raw = &cached.last_raw;
+            let conn_state = if cached.is_present_now {
+                if raw.asleep {
+                    ConnectionState::Stale
+                } else {
+                    ConnectionState::Online
+                }
+            } else if now.duration_since(cached.last_seen).as_secs() >= STALE_AFTER_SECS {
+                ConnectionState::Offline
+            } else {
+                ConnectionState::Stale
+            };
+
+            let battery = match raw.battery_percent {
+                Some(p) => BatteryLevel::Known(p.min(100)),
+                None => BatteryLevel::Unknown,
+            };
+
+            let endurance = if conn_state == ConnectionState::Offline {
+                volt_model::EnduranceEstimate::None
+            } else {
+                self.endurance
+                    .record(id, ts_secs, raw.battery_percent, raw.power_state)
+            };
+
+            let prefs = cfg.devices.get(id);
+            if prefs.is_some_and(|p| p.hidden) {
+                continue;
+            }
+            let refresh_policy = prefs.map(|p| p.refresh_policy).unwrap_or(RefreshPolicy::Adaptive);
+            let low_threshold = prefs.map(|p| p.low_threshold).unwrap_or(20);
+            let critical_threshold = prefs.map(|p| p.critical_threshold).unwrap_or(10);
+            let notify_on_full = prefs.map(|p| p.notify_on_full).unwrap_or(true);
+            let show_in_widget = prefs.map(|p| p.show_in_widget).unwrap_or(true);
+            let name = prefs
+                .and_then(|p| p.custom_name.clone())
+                .unwrap_or_else(|| raw.name.clone());
+            let kind = prefs.and_then(|p| p.custom_kind).unwrap_or(raw.kind);
+            let protocol_label = if !raw.protocol_label.is_empty() {
+                raw.protocol_label.clone()
+            } else {
+                fallback_protocol_label(raw)
+            };
+
+            snapshots.push(DeviceSnapshot {
+                id: id.clone(),
+                name,
+                kind,
+                connection: raw.conn,
+                connection_state: conn_state,
+                battery,
+                power_state: if raw.power_state == PowerState::Unknown
+                    && raw.battery_percent == Some(100)
+                {
+                    PowerState::Discharging
+                } else {
+                    raw.power_state
+                },
+                endurance,
+                low_threshold,
+                critical_threshold,
+                urgent_threshold: 4,
+                refresh_policy,
+                refresh_interval_label: format_refresh_label(refresh_policy, cfg.locale),
+                protocol_label,
+                notify_on_full,
+                show_in_widget,
+            });
+        }
+
+        // Deterministic sort: Online first, then lower battery (so low battery alerts surface first), then name.
+        snapshots.sort_by(|a, b| {
+            let oa = a.connection_state == ConnectionState::Online;
+            let ob = b.connection_state == ConnectionState::Online;
+            ob.cmp(&oa)
+                .then_with(|| {
+                    a.battery
+                        .percent()
+                        .unwrap_or(255)
+                        .cmp(&b.battery.percent().unwrap_or(255))
+                })
+                .then_with(|| a.name.cmp(&b.name))
+        });
+
+        PollResult {
+            devices: snapshots,
+            hid_iface_count: self.cached_ifaces.len(),
+            hotplug_rebuilt: rebuilt,
+            elapsed_ms: t0.elapsed().as_millis() as u64,
+        }
+    }
+
+    pub fn generate_probe_report(&mut self, cfg: &AppConfig) -> String {
+        let res = self.poll_once(cfg, true);
+        let bt = enumerate_bluetooth_batteries();
+        let gip = poll_gaming_input_batteries(&[], &self.cached_ifaces);
+        let xinput = poll_xinput_batteries(0, false);
+
+        let mut s = String::with_capacity(4096);
+        s.push_str("=== Volti Peripheral Probe Report ===\r\n");
+        s.push_str(&format!(
+            "Poll time: {} ms | HID interfaces: {} | Active devices: {}\r\n\r\n",
+            res.elapsed_ms,
+            res.hid_iface_count,
+            res.devices.len()
+        ));
+
+        s.push_str("[Matched Volti Devices]\r\n");
+        if res.devices.is_empty() {
+            s.push_str("  (none)\r\n");
+        } else {
+            for d in &res.devices {
+                s.push_str(&format!(
+                    "  - {} | kind={:?} | conn={:?} | proto={} | state={:?} | batt={:?} | power={:?} | id={}\r\n",
+                    d.name,
+                    d.kind,
+                    d.connection,
+                    d.protocol_label,
+                    d.connection_state,
+                    d.battery,
+                    d.power_state,
+                    d.id
+                ));
+            }
+        }
+
+        s.push_str("\r\n[Raw Xbox One / GIP (Windows.Gaming.Input)]\r\n");
+        if gip.debug_lines.is_empty() && gip.readings.is_empty() {
+            s.push_str(&format!(
+                "  (no battery readings; raw active controllers: {})\r\n",
+                gip.active_gip_count
+            ));
+        } else {
+            for line in &gip.debug_lines {
+                s.push_str(&format!("  * {line}\r\n"));
+            }
+            for r in &gip.readings {
+                s.push_str(&format!(
+                    "  - {} ({:04X}:{:04X}) batt={:?}% state={:?} proto={}\r\n",
+                    r.name, r.vid, r.pid, r.battery_percent, r.power_state, r.protocol_label
+                ));
+            }
+        }
+
+        s.push_str("\r\n[Raw Xbox 360 / XInput]\r\n");
+        if xinput.is_empty() {
+            s.push_str("  (none active)\r\n");
+        } else {
+            for r in &xinput {
+                s.push_str(&format!(
+                    "  - {} | batt={:?}% | {}\r\n",
+                    r.name, r.battery_percent, r.stable_id
+                ));
+            }
+        }
+
+        s.push_str("\r\n[Raw Bluetooth & AirPods BLE]\r\n");
+        if bt.is_empty() {
+            s.push_str("  (none)\r\n");
+        } else {
+            for r in &bt {
+                s.push_str(&format!(
+                    "  - {} ({:04X}:{:04X}) batt={:?}% src={}\r\n",
+                    r.name, r.vid, r.pid, r.battery_percent, r.source_tag
+                ));
+            }
+        }
+
+        s.push_str("\r\n[GameSir FFF0 Diagnostic]\r\n");
+        let mut diag_any = false;
+        for iface in self
+            .cached_ifaces
+            .iter()
+            .filter(|i| i.vid == 0x3537 && i.usage_page == 0xFFF0)
+        {
+            diag_any = true;
+            if let Some(dev) = HidHandle::open(&iface.path_wide, true, true) {
+                let rids = dev.collect_output_rids();
+                let rids_hex: Vec<String> = rids.iter().map(|b| format!("{b:02X}")).collect();
+                let mut p_line = format!(
+                    "  * {:04X}:{:04X} UP=0x{:04X} U=0x{:04X} in={} out={} feat={} out_rids=[{}]",
+                    iface.vid,
+                    iface.pid,
+                    iface.usage_page,
+                    iface.usage,
+                    iface.input_len,
+                    iface.output_len,
+                    iface.feature_len,
+                    rids_hex.join(",")
+                );
+                let mut buf = [0u8; 65];
+                for attempt in 0..3 {
+                    if let Some(n) = dev.read_input(&mut buf, 45) {
+                        let show = n.min(40);
+                        let hex: Vec<String> = buf[..show].iter().map(|b| format!("{b:02X}")).collect();
+                        p_line.push_str(&format!(" | passive#{attempt}({n}B)={}", hex.join(" ")));
+                        break;
+                    }
+                }
+                s.push_str(&p_line);
+                s.push_str("\r\n");
+
+                let ilen = dev.input_len.clamp(2, 65);
+                for &rid in &[0x00u8, 0x01, 0x03, 0x06, 0x10, 0x12, 0x20] {
+                    if dev.get_input_report(rid, &mut buf[..ilen]) {
+                        let show = ilen.min(40);
+                        let hex: Vec<String> = buf[..show].iter().map(|b| format!("{b:02X}")).collect();
+                        s.push_str(&format!(
+                            "  * {:04X}:{:04X} get_input_report(0x{rid:02X})={}\r\n",
+                            iface.vid, iface.pid, hex.join(" ")
+                        ));
+                    }
+                }
+
+                let cmds: &[(&str, bool, &[u8])] = &[
+                    ("intr:0F,00,01,01,F2", true, &[0x0F, 0x00, 0x01, 0x01, 0xF2]),
+                    ("intr:0F,00,02,02,F2,00", true, &[0x0F, 0x00, 0x02, 0x02, 0xF2, 0x00]),
+                    ("intr:00,0F,00,01,01,F2", true, &[0x00, 0x0F, 0x00, 0x01, 0x01, 0xF2]),
+                    ("intr:0F,F2", true, &[0x0F, 0xF2]),
+                    ("intr:01,F2", true, &[0x01, 0xF2]),
+                    ("intr:0F,00,01,02", true, &[0x0F, 0x00, 0x01, 0x02]),
+                    ("set:0F,00,01,01,F2", false, &[0x0F, 0x00, 0x01, 0x01, 0xF2]),
+                    ("set:0F,F2", false, &[0x0F, 0xF2]),
+                ];
+                for &(label, intr, bytes) in cmds {
+                    dev.drain_inputs(4);
+                    let mut req = [0u8; 65];
+                    req[..bytes.len()].copy_from_slice(bytes);
+                    let olen = dev.output_len.clamp(bytes.len(), 65);
+                    let w_ok = if intr {
+                        dev.write_output_intr(&req[..olen])
+                    } else {
+                        dev.write_output(&req[..olen])
+                    };
+                    let mut resp_line = format!(
+                        "  * {:04X}:{:04X} cmd={label} write_ok={w_ok}",
+                        iface.vid, iface.pid
+                    );
+                    for attempt in 0..4 {
+                        if let Some(n) = dev.read_input(&mut buf, 75) {
+                            let show = n.min(40);
+                            let hex: Vec<String> = buf[..show].iter().map(|b| format!("{b:02X}")).collect();
+                            resp_line.push_str(&format!(" | rx#{attempt}({n}B)={}", hex.join(" ")));
+                        }
+                    }
+                    s.push_str(&resp_line);
+                    s.push_str("\r\n");
+                }
+            } else {
+                s.push_str(&format!(
+                    "  * {:04X}:{:04X} open_rw failed\r\n",
+                    iface.vid, iface.pid
+                ));
+            }
+        }
+        if !diag_any {
+            s.push_str("  (no 3537:FFF0 interface)\r\n");
+        }
+
+        s.push_str("\r\n[Raw F7 / 20B Diagnostic]\r\n");
+        let mut f7_any = false;
+        for iface in self
+            .cached_ifaces
+            .iter()
+            .filter(|i| (i.vid == 0x3151 || i.vid == 0x3554) && i.feature_len >= 20)
+        {
+            f7_any = true;
+            if let Some(dev) = HidHandle::open(&iface.path_wide, true, false) {
+                let flen = dev.feature_len.min(65);
+                if iface.vid == 0x3151 && flen >= 64 {
+                    let off = usize::from(flen >= 65);
+                    let mut req = [0u8; 65];
+                    if off == 1 {
+                        req[0] = 0x00;
+                    }
+                    req[off] = 0xF7;
+                    req[off + 7] = 0x08;
+                    let w_ok = dev.set_feature(&req[..flen]);
+                    let mut r = [0u8; 65];
+                    let g_ok = dev.get_feature(0x00, &mut r[..flen]);
+                    let hex: Vec<String> = r[..flen.min(32)].iter().map(|b| format!("{b:02X}")).collect();
+                    s.push_str(&format!(
+                        "  * {:04X}:{:04X} (F7) flen={} set={w_ok} get={g_ok} data={}\r\n",
+                        iface.vid,
+                        iface.pid,
+                        flen,
+                        hex.join(" ")
+                    ));
+                } else {
+                    for &rid in &[0x00u8, 0x04, 0x05, 0x06, 0x08] {
+                        let mut r = [0u8; 65];
+                        if dev.get_feature(rid, &mut r[..flen]) {
+                            let hex: Vec<String> = r[..flen.min(24)].iter().map(|b| format!("{b:02X}")).collect();
+                            s.push_str(&format!(
+                                "  * {:04X}:{:04X} (feat rid=0x{rid:02X}) flen={} data={}\r\n",
+                                iface.vid,
+                                iface.pid,
+                                flen,
+                                hex.join(" ")
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        if !f7_any {
+            s.push_str("  (no 3151/3554 feature interface)\r\n");
+        }
+
+        s.push_str("\r\n[HID Interfaces Summary (grouped)]\r\n");
+        let mut seen_groups: Vec<String> = Vec::new();
+        for iface in &self.cached_ifaces {
+            if !seen_groups.contains(&iface.group_key) {
+                seen_groups.push(iface.group_key.clone());
+            }
+        }
+        for gk in &seen_groups {
+            if let Some(first) = self.cached_ifaces.iter().find(|i| &i.group_key == gk) {
+                s.push_str(&format!(
+                    "  * {:04X}:{:04X} group={} bt={} prod=\"{}\" mfg=\"{}\"\r\n",
+                    first.vid,
+                    first.pid,
+                    first.group_key,
+                    first.is_bluetooth,
+                    first.product,
+                    first.manufacturer
+                ));
+                for iface in self.cached_ifaces.iter().filter(|i| &i.group_key == gk) {
+                    s.push_str(&format!(
+                        "      mi={:2} UP=0x{:04X} U=0x{:04X} in={} out={} feat={}\r\n",
+                        iface.interface_num,
+                        iface.usage_page,
+                        iface.usage,
+                        iface.input_len,
+                        iface.output_len,
+                        iface.feature_len
+                    ));
+                }
+            }
+        }
+
+        s
+    }
+}
+
+fn find_group_key_by_vid_pid(ifaces: &[HidInterfaceInfo], vid: u16, pid: u16) -> String {
+    if vid == 0 || pid == 0 {
+        return String::new();
+    }
+    ifaces
+        .iter()
+        .find(|i| i.vid == vid && i.pid == pid)
+        .map(|i| i.group_key.clone())
+        .unwrap_or_default()
+}
+
+fn mark_group_claimed(ifaces: &[HidInterfaceInfo], group_key: &str, claimed: &mut [bool]) {
+    if group_key.is_empty() {
+        return;
+    }
+    for (i, info) in ifaces.iter().enumerate() {
+        if info.group_key == group_key {
+            claimed[i] = true;
+        }
+    }
+}
+
+fn mark_vid_pid_claimed(ifaces: &[HidInterfaceInfo], vid: u16, pid: u16, claimed: &mut [bool]) {
+    if vid == 0 || pid == 0 {
+        return;
+    }
+    for (i, info) in ifaces.iter().enumerate() {
+        if info.vid == vid && info.pid == pid {
+            claimed[i] = true;
+        }
+    }
+}
+
+fn normalize_merge_key(raw: &RawReading) -> String {
+    if !raw.stable_id.is_empty() {
+        raw.stable_id.clone()
+    } else {
+        format!("{}:{:04x}:{:04x}", raw.source_tag, raw.vid, raw.pid)
+    }
+}
+
+fn is_xbox_like_name(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    l.contains("xbox") || l.contains("gamesir") || l.contains("g7 pro")
+}
+
+pub fn format_refresh_label(policy: RefreshPolicy, locale: Locale) -> String {
+    match (policy, locale) {
+        (RefreshPolicy::Adaptive, Locale::ZhCn) => "自适应".to_string(),
+        (RefreshPolicy::Adaptive, Locale::EnUs) => "Adaptive".to_string(),
+        (RefreshPolicy::Seconds(s), Locale::ZhCn) if s >= 60 && s % 60 == 0 => {
+            format!("{}分钟", s / 60)
+        }
+        (RefreshPolicy::Seconds(s), Locale::ZhCn) => format!("{s}秒"),
+        (RefreshPolicy::Seconds(s), Locale::EnUs) if s >= 60 && s % 60 == 0 => {
+            format!("{}m", s / 60)
+        }
+        (RefreshPolicy::Seconds(s), Locale::EnUs) => format!("{s}s"),
+    }
+}
+
+fn fallback_protocol_label(raw: &RawReading) -> String {
+    let base = match raw.source_tag {
+        "hidpp" => "Logitech HID++",
+        "gamesir_g7_pro" => "GameSir G7 Pro HID",
+        "gamesir_c2" => "GameSir HID (FFF0)",
+        "std_hid_battery" => "USB-IF HID Battery",
+        "atk_serial" => "ATK Serial COM",
+        "bt_pnp" | "bt_gatt" => "Bluetooth PnP/GATT",
+        "airpods_ble" => "Apple BLE Proximity",
+        "xbox_one_gip" => "Xbox One (GIP)",
+        "xbox_360_xinput" | "xbox_360_headset" => "Xbox 360 (XInput)",
+        "broad_scan" => "BroadScan HID",
+        _ => "Vendor HID",
+    };
+    if raw.vid != 0 && raw.pid != 0 {
+        format!("{base} · {:04X}:{:04X}", raw.vid, raw.pid)
+    } else {
+        base.to_string()
+    }
+}

@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/volt-model",
+    "crates/volt-ui",
+    "crates/volt-core",
+    "crates/volt-gallery",
+    "crates/volt-app",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+windows = { version = "0.101.0", default-features = false }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false
+incremental = false
