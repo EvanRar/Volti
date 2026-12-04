@@ -102,7 +102,9 @@ impl TrayController {
         let icon_px = recommended_tray_icon_px(taskbar_dpi);
         let mut all_ok = true;
 
-        let targets: Vec<(Option<&DeviceSnapshot>, String)> = if cfg.multi_tray_icons && devices.len() > 1 {
+        let targets: Vec<(Option<&DeviceSnapshot>, String)> = if cfg.tray_style == TrayIconStyle::BrandMark {
+            vec![(None, build_tooltip_text(devices, cfg.locale))]
+        } else if cfg.multi_tray_icons && devices.len() > 1 {
             devices
                 .iter()
                 .take(MAX_TRAY_SLOTS)

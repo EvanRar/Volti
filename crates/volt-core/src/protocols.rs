@@ -9,6 +9,23 @@ use crate::hid::{HidHandle, HidInterfaceInfo, infer_kind_from_group};
 use volt_model::{ConnectionKind, DeviceKind, PowerState};
 use windows::Win32::System::Threading::Sleep;
 
+#[inline(never)]
+pub(crate) fn fmt_proto_id(label: &str, vid: u16, pid: u16) -> String {
+    format!("{label} · {vid:04X}:{pid:04X}")
+}
+
+pub(crate) fn device_kind_name(k: DeviceKind) -> &'static str {
+    match k {
+        DeviceKind::Mouse => "Mouse",
+        DeviceKind::Keyboard => "Keyboard",
+        DeviceKind::Headset => "Headset",
+        DeviceKind::Gamepad => "Gamepad",
+        DeviceKind::Earbuds => "Earbuds",
+        DeviceKind::Stylus => "Stylus",
+        DeviceKind::Speaker => "Speaker",
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProtoVariant {
     // Gamepads (GameSir G7 Pro + Cyclone 2 + Nova + Flydigi + Beitong + Console)
@@ -739,7 +756,7 @@ pub fn query_protocol_entry(
     out.vid = info.vid;
     out.pid = info.pid;
     out.brand = e.brand.to_string();
-    out.protocol_label = format!("{} · {:04X}:{:04X}", variant_protocol_name(e.variant), info.vid, info.pid);
+    out.protocol_label = fmt_proto_id(variant_protocol_name(e.variant), info.vid, info.pid);
     out.name = {
         let prod = info.product.trim();
         let low = prod.to_ascii_lowercase();
@@ -855,7 +872,7 @@ pub fn query_protocol_entry(
 
             ok.then(|| {
                 out.source_tag = "gamesir_c2";
-                out.protocol_label = format!("GameSir HID (FFF0) · {:04X}:{:04X}", info.vid, info.pid);
+                out.protocol_label = fmt_proto_id("GameSir HID (FFF0)", info.vid, info.pid);
                 out
             })
         }
@@ -1830,7 +1847,7 @@ fn query_asus_rog_family(
 
     // Separate stable_id per OMNI slot (mouse vs keyboard)
     if info.pid == 0x1ACE {
-        out.stable_id = format!("rog_omni:{:?}:{}", out.kind, info.group_key);
+        out.stable_id = format!("rog_omni:{}:{}", device_kind_name(out.kind), info.group_key);
     }
     Some(out.clone())
 }
@@ -3786,11 +3803,10 @@ pub fn query_broad_candidate(
     match r.battery_percent {
         Some(1..=100) => {
             r.source_tag = "broad_scan";
-            r.protocol_label = format!(
-                "BroadScan/{} · {:04X}:{:04X}",
-                variant_protocol_name(variant),
+            r.protocol_label = fmt_proto_id(
+                &format!("BroadScan/{}", variant_protocol_name(variant)),
                 info.vid,
-                info.pid
+                info.pid,
             );
             Some(r)
         }

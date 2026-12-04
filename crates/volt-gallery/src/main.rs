@@ -1872,7 +1872,7 @@ fn draw_tab_flyout_preview(
     let y = stage.y;
     canvas.draw_text(
         if locale == Locale::ZhCn {
-            "托盘快捷面板 (简约 / 专业详细 · 自适应轮询 · 智能免打扰)"
+            "托盘快捷面板 (简约 / 专业 · 自适应轮询 · 智能免打扰)"
         } else {
             "Tray Flyout (Compact vs Detailed · Adaptive Polling · Smart DND)"
         },
@@ -1886,7 +1886,7 @@ fn draw_tab_flyout_preview(
     );
 
     let mode_labels = if locale == Locale::ZhCn {
-        ["简约模式", "专业详细"]
+        ["简约模式", "专业"]
     } else {
         ["Compact", "Detailed"]
     };

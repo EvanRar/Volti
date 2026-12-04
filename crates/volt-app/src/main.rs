@@ -126,8 +126,9 @@ fn main() {
     }
 
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let is_updated = args.iter().any(|a| a == "--updated");
-    cleanup_old_executable(is_updated);
+    if args.iter().any(|a| a == "--updated") {
+        cleanup_old_executable(true);
+    }
 
     if args.iter().any(|a| a == "--probe") {
         run_probe_cli();
@@ -276,13 +277,12 @@ struct HostAppState {
     tray: TrayController,
     taskbar_bar: TaskbarBarWindow,
     flyout: FlyoutWindow,
-    menu: FluentMenuWindow,
+    menu: Option<FluentMenuWindow>,
     widget: Option<WidgetWindow>,
     last_tray_left_at: Option<Instant>,
     last_tray_right_at: Option<Instant>,
     hdev_notify: HDEVNOTIFY,
     hpower_notify: HPOWERNOTIFY,
-    initial_trim_done: bool,
     update_busy: bool,
     latest_update: Option<UpdateInfo>,
 }
@@ -363,17 +363,6 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
         }
         return;
     };
-    disable_window_ime(host_hwnd);
-    let Ok(menu) = FluentMenuWindow::create(host_hwnd, &cfg) else {
-        unsafe {
-            let _ = DestroyWindow(host_hwnd);
-            if !wake_event.is_invalid() {
-                let _ = CloseHandle(wake_event);
-            }
-        }
-        return;
-    };
-    disable_window_ime(host_hwnd);
 
     let widget = if cfg.widget_enabled {
         WidgetWindow::create(host_hwnd, &cfg, &[]).ok()
@@ -422,13 +411,12 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
         tray,
         taskbar_bar,
         flyout,
-        menu,
+        menu: None,
         widget,
         last_tray_left_at: None,
         last_tray_right_at: None,
         hdev_notify,
         hpower_notify,
-        initial_trim_done: false,
         update_busy: false,
         latest_update: None,
     });
@@ -436,7 +424,7 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
     unsafe {
         SetWindowLongPtrW(host_hwnd, GWLP_USERDATA, (&*host_state) as *const HostAppState as isize);
         if host_state.cfg.auto_check_updates {
-            let _ = SetTimer(Some(host_hwnd), TIMER_AUTO_UPDATE, 15_000, None);
+            let _ = SetTimer(Some(host_hwnd), TIMER_AUTO_UPDATE, 300_000, None);
         }
     }
 
@@ -543,6 +531,23 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
 }
 
 impl HostAppState {
+    fn show_context_menu(&mut self, host_hwnd: HWND, pt: POINT) {
+        if self.menu.is_none()
+            && let Ok(m) = FluentMenuWindow::create(host_hwnd, &self.cfg)
+        {
+            self.menu = Some(m);
+        }
+        if let Some(m) = &mut self.menu {
+            m.show_at(&self.cfg, pt);
+        }
+    }
+
+    fn hide_context_menu(&mut self) {
+        if let Some(m) = &mut self.menu {
+            m.hide();
+        }
+    }
+
     fn sync_all_views(&mut self, host_hwnd: HWND) {
         let _ = self.cfg.save_default();
         {
@@ -719,12 +724,9 @@ unsafe extern "system" fn host_wnd_proc(
             if !events.is_empty() {
                 st.dispatch_notifications(events);
             }
-            if !st.initial_trim_done {
-                st.initial_trim_done = true;
-                if !st.flyout.is_visible() {
-                    unsafe {
-                        let _ = K32EmptyWorkingSet(GetCurrentProcess());
-                    }
+            if !st.flyout.is_visible() && !st.menu.as_ref().is_some_and(|m| m.is_visible()) {
+                unsafe {
+                    let _ = K32EmptyWorkingSet(GetCurrentProcess());
                 }
             }
             LRESULT(0)
@@ -798,6 +800,11 @@ unsafe extern "system" fn host_wnd_proc(
                     },
                 }
             }
+            if !st.flyout.is_visible() && !st.menu.as_ref().is_some_and(|m| m.is_visible()) {
+                unsafe {
+                    let _ = K32EmptyWorkingSet(GetCurrentProcess());
+                }
+            }
             LRESULT(0)
         }
         WM_VOLT_TRAY => {
@@ -810,7 +817,7 @@ unsafe extern "system" fn host_wnd_proc(
                     .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(220));
                 if allow {
                     st.last_tray_left_at = Some(Instant::now());
-                    st.menu.hide();
+                    st.hide_context_menu();
                     let mut pt = POINT::default();
                     unsafe {
                         let _ = GetCursorPos(&mut pt);
@@ -829,7 +836,7 @@ unsafe extern "system" fn host_wnd_proc(
                     unsafe {
                         let _ = GetCursorPos(&mut pt);
                     }
-                    st.menu.show_at(&st.cfg, pt);
+                    st.show_context_menu(hwnd, pt);
                 }
             }
             LRESULT(0)
@@ -837,7 +844,7 @@ unsafe extern "system" fn host_wnd_proc(
         WM_VOLT_BAR_CMD => {
             match wparam.0 {
                 BCMD_TOGGLE_FLYOUT => {
-                    st.menu.hide();
+                    st.hide_context_menu();
                     let ax = lparam.0 as i32;
                     st.flyout.toggle_at_anchor((ax > 0).then_some(ax));
                 }
@@ -848,7 +855,7 @@ unsafe extern "system" fn host_wnd_proc(
                         x: (raw & 0xFFFF) as i16 as i32,
                         y: ((raw >> 16) & 0xFFFF) as i16 as i32,
                     };
-                    st.menu.show_at(&st.cfg, pt);
+                    st.show_context_menu(hwnd, pt);
                 }
                 _ => {}
             }
@@ -909,7 +916,9 @@ unsafe extern "system" fn host_wnd_proc(
                         _ => ThemeMode::System,
                     };
                     st.sync_all_views(hwnd);
-                    st.menu.refresh_theme(&st.cfg);
+                    if let Some(m) = &mut st.menu {
+                        m.refresh_theme(&st.cfg);
+                    }
                 }
                 MCMD_SET_FLYOUT_MODE => {
                     st.cfg.flyout_mode = if lparam.0 == 0 {
@@ -1057,7 +1066,9 @@ unsafe extern "system" fn host_wnd_proc(
             st.tray.sync(&st.devices, &st.cfg, st.taskbar_dpi);
             st.taskbar_bar.sync(&st.cfg, &st.devices);
             st.flyout.set_data(&st.cfg, &st.devices, st.dnd_state);
-            st.menu.refresh_theme(&st.cfg);
+            if let Some(m) = &mut st.menu {
+                m.refresh_theme(&st.cfg);
+            }
             LRESULT(0)
         }
         WM_DESTROY => {

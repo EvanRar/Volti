@@ -69,12 +69,12 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            config_version: 2,
+            config_version: 3,
             theme_mode: ThemeMode::System,
             backdrop: BackdropMode::Acrylic,
             locale: Locale::ZhCn,
             flyout_mode: FlyoutMode::Detailed,
-            tray_style: TrayIconStyle::RingGlyph,
+            tray_style: TrayIconStyle::BrandMark,
             tray_icon_scale: 125,
             multi_tray_icons: true,
             pinned_tray_device: None,
@@ -154,7 +154,7 @@ impl AppConfig {
             .map(Self::from_ini)
             .unwrap_or_default();
         cfg.autostart = is_autostart_enabled();
-        if migrated_legacy || raw.as_deref().is_some_and(|t| !t.contains("config_version=2")) {
+        if migrated_legacy || raw.as_deref().is_some_and(|t| !t.contains("config_version=3")) {
             let _ = cfg.save_to_file(&path);
         }
         cfg
@@ -230,6 +230,7 @@ impl AppConfig {
         out.push_str(&format!(
             "tray_style={}\r\n",
             match self.tray_style {
+                TrayIconStyle::BrandMark => "brand",
                 TrayIconStyle::RingGlyph => "ring",
                 TrayIconStyle::FillSilhouette => "silhouette",
                 TrayIconStyle::NumericBar => "numeric",
@@ -373,9 +374,11 @@ impl AppConfig {
                     }
                     "tray_style" => {
                         cfg.tray_style = match val {
+                            "brand" => TrayIconStyle::BrandMark,
+                            "ring" => TrayIconStyle::RingGlyph,
                             "silhouette" => TrayIconStyle::FillSilhouette,
                             "numeric" => TrayIconStyle::NumericBar,
-                            _ => TrayIconStyle::RingGlyph,
+                            _ => TrayIconStyle::BrandMark,
                         };
                     }
                     "tray_icon_scale" => {
@@ -410,7 +413,10 @@ impl AppConfig {
         if parsed_ver < 2 && cfg.backdrop == BackdropMode::Mica {
             cfg.backdrop = BackdropMode::Acrylic;
         }
-        cfg.config_version = 2;
+        if parsed_ver < 3 && cfg.tray_style == TrayIconStyle::RingGlyph {
+            cfg.tray_style = TrayIconStyle::BrandMark;
+        }
+        cfg.config_version = 3;
         cfg
     }
 }
@@ -536,7 +542,7 @@ mod tests {
     #[test]
     fn ini_roundtrip_preserves_general_and_per_device_prefs() {
         let mut cfg = AppConfig {
-            config_version: 2,
+            config_version: 3,
             theme_mode: ThemeMode::Dark,
             backdrop: BackdropMode::Acrylic,
             locale: Locale::EnUs,
@@ -575,7 +581,7 @@ mod tests {
 
         let ini = cfg.to_ini();
         let parsed = AppConfig::from_ini(&ini);
-        assert_eq!(parsed.config_version, 2);
+        assert_eq!(parsed.config_version, 3);
         assert_eq!(parsed.theme_mode, ThemeMode::Dark);
         assert_eq!(parsed.backdrop, BackdropMode::Acrylic);
         assert_eq!(parsed.locale, Locale::EnUs);
@@ -600,7 +606,7 @@ mod tests {
     fn v1_ini_with_mica_migrates_to_acrylic_v2() {
         let v1_ini = "[general]\r\ntheme=system\r\nbackdrop=mica\r\n";
         let parsed = AppConfig::from_ini(v1_ini);
-        assert_eq!(parsed.config_version, 2);
+        assert_eq!(parsed.config_version, 3);
         assert_eq!(parsed.backdrop, BackdropMode::Acrylic);
     }
 }

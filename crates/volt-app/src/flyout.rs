@@ -226,13 +226,12 @@ impl FlyoutWindow {
                 Some((&*state) as *const FlyoutState as *const _),
             )?
         };
+        crate::disable_window_ime(hwnd);
 
         let real_dpi = unsafe { GetDpiForWindow(hwnd) as f32 };
         if real_dpi > 0.0 {
             state.dpi = real_dpi;
         }
-        let theme = ThemeTokens::resolve(cfg.theme_mode, None);
-        apply_window_chrome(hwnd, theme.is_dark, cfg.backdrop);
 
         Ok(Self { hwnd, state })
     }
@@ -253,12 +252,12 @@ impl FlyoutWindow {
             self.state.cancel_inline_rename();
             self.state.view = FlyoutView::Overview;
         }
-        if chrome_dirty {
-            let theme = ThemeTokens::resolve(cfg.theme_mode, None);
-            apply_window_chrome(self.hwnd, theme.is_dark, cfg.backdrop);
-        }
-        self.state.reposition_and_resize(self.hwnd);
         if self.state.visible {
+            if chrome_dirty {
+                let theme = ThemeTokens::resolve(cfg.theme_mode, None);
+                apply_window_chrome(self.hwnd, theme.is_dark, cfg.backdrop);
+            }
+            self.state.reposition_and_resize(self.hwnd);
             unsafe {
                 let _ = InvalidateRect(Some(self.hwnd), None, false);
             }
@@ -602,13 +601,16 @@ impl FlyoutState {
     }
 
     fn hide_self(&mut self, hwnd: HWND) {
-        self.cancel_inline_rename();
+        self.destroy_edit_resources();
         self.visible = false;
         self.pinned = false;
         self.last_hidden_at = Some(Instant::now());
+        if let Some(c) = &mut self.canvas {
+            c.release_dib();
+        }
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
-            let _ = SetTimer(Some(hwnd), TIMER_IDLE_TRIM, 1200, None);
+            let _ = SetTimer(Some(hwnd), TIMER_IDLE_TRIM, 400, None);
         }
     }
 
@@ -626,12 +628,12 @@ impl FlyoutState {
         match self.view {
             FlyoutView::Settings => {
                 let has_hidden = self.cfg.devices.values().any(|p| p.hidden);
-                let mut h = 586.0;
+                let mut h = 518.0;
                 if has_hidden {
                     h += 34.0;
                 }
                 if self.probe_feedback.is_some() {
-                    h += 24.0;
+                    h += 22.0;
                 }
                 h
             }
@@ -802,7 +804,7 @@ impl FlyoutState {
                             &theme,
                             self.dpi,
                             ix,
-                            52.0,
+                            50.0,
                             iw,
                             cfg,
                             probe_feedback,
@@ -894,7 +896,7 @@ impl FlyoutState {
                             &theme,
                             self.dpi,
                             mode_r,
-                            if cfg.locale == Locale::ZhCn { &["简约", "详细"] } else { &["Min", "Pro"] },
+                            if cfg.locale == Locale::ZhCn { &["简约", "专业"] } else { &["Min", "Pro"] },
                             if cfg.flyout_mode == FlyoutMode::Compact { 0 } else { 1 },
                             ID_HDR_MODE_BASE,
                             true,
@@ -1092,9 +1094,11 @@ impl FlyoutState {
             };
             self.reposition_and_resize(hwnd);
             self.notify_config_changed(hwnd);
-        } else if (ID_SET_TRAY_BASE..ID_SET_TRAY_BASE + 3).contains(&id) {
-            self.cfg.tray_style = TrayIconStyle::ALL[(id - ID_SET_TRAY_BASE) as usize];
-            self.notify_config_changed(hwnd);
+        } else if (ID_SET_TRAY_BASE..ID_SET_TRAY_BASE + 4).contains(&id) {
+            if let Some(&style) = TrayIconStyle::ALL.get((id - ID_SET_TRAY_BASE) as usize) {
+                self.cfg.tray_style = style;
+                self.notify_config_changed(hwnd);
+            }
         } else if (ID_SET_TRAY_SCALE_BASE..ID_SET_TRAY_SCALE_BASE + 3).contains(&id) {
             let sidx = (id - ID_SET_TRAY_SCALE_BASE) as usize;
             self.cfg.tray_icon_scale = normalize_tray_scale(TRAY_SCALE_VALUES[sidx]);
@@ -1737,19 +1741,19 @@ fn draw_settings_body(
         interaction,
         y,
         if zh { "面板视图" } else { "Flyout Mode" },
-        if zh { &["简约", "专业详细"] } else { &["Compact", "Detailed"] },
+        if zh { &["简约", "专业"] } else { &["Compact", "Pro"] },
         if cfg.flyout_mode == FlyoutMode::Compact { 0 } else { 1 },
         ID_SET_MODE_BASE,
         true,
     );
-    y += 34.0;
+    y += 31.0;
 
     draw_seg_row(
         c,
         interaction,
         y,
         if zh { "托盘图标" } else { "Tray Icon" },
-        if zh { &["环形", "剪影", "数字"] } else { &["Ring", "Fill", "Num"] },
+        if zh { &["默认", "环形", "剪影", "数字"] } else { &["Brand", "Ring", "Fill", "Num"] },
         TrayIconStyle::ALL
             .iter()
             .position(|&s| s == cfg.tray_style)
@@ -1757,7 +1761,7 @@ fn draw_settings_body(
         ID_SET_TRAY_BASE,
         true,
     );
-    y += 34.0;
+    y += 31.0;
 
     draw_seg_row(
         c,
@@ -1773,7 +1777,7 @@ fn draw_settings_body(
         ID_SET_TRAY_SCALE_BASE,
         true,
     );
-    y += 34.0;
+    y += 31.0;
 
     draw_seg_row(
         c,
@@ -1789,7 +1793,7 @@ fn draw_settings_body(
         ID_SET_THEME_BASE,
         false,
     );
-    y += 34.0;
+    y += 31.0;
 
     draw_seg_row(
         c,
@@ -1805,10 +1809,10 @@ fn draw_settings_body(
         ID_SET_BACKDROP_BASE,
         false,
     );
-    y += 36.0;
+    y += 33.0;
 
     c.draw_line_snapped(PointF::new(ix, y), PointF::new(ix + iw, y), 1.0, dpi, theme.divider);
-    y += 10.0;
+    y += 9.0;
 
     // Taskbar inline bar row: label + style cycle button + toggle switch
     c.draw_text(
@@ -1841,7 +1845,7 @@ fn draw_settings_body(
         if cfg.taskbar_bar_enabled { 1.0 } else { 0.0 },
         interaction.state_for(HitId(ID_SET_BAR_TOGGLE), true, false),
     );
-    y += 32.0;
+    y += 30.0;
 
     // Floating desktop widget row: label + style cycle button + toggle switch
     c.draw_text(
@@ -1874,7 +1878,7 @@ fn draw_settings_body(
         if cfg.widget_enabled { 1.0 } else { 0.0 },
         interaction.state_for(HitId(ID_SET_WIDGET_TOGGLE), true, false),
     );
-    y += 32.0;
+    y += 30.0;
 
     let toggles = [
         (
@@ -1935,13 +1939,13 @@ fn draw_settings_body(
             checked,
             interaction.state_for(HitId(tid), true, false),
         );
-        y += 29.0;
+        y += 27.0;
     }
 
     let hidden_count = cfg.devices.values().filter(|p| p.hidden).count();
     if hidden_count > 0 {
         y += 4.0;
-        let unhide_r = RectF::new(ix, y, iw, 28.0);
+        let unhide_r = RectF::new(ix, y, iw, 26.0);
         interaction.push(HitId(ID_SET_UNHIDE_ALL), NodeKind::Button, unhide_r, true, true);
         let unhide_lbl = if zh {
             format!("恢复已隐藏设备 ({hidden_count})")
@@ -1959,8 +1963,8 @@ fn draw_settings_body(
         y += 30.0;
     }
 
-    y += 4.0;
-    let probe_r = RectF::new(ix, y, iw, 28.0);
+    y += 3.0;
+    let probe_r = RectF::new(ix, y, iw, 26.0);
     interaction.push(HitId(ID_SET_EXPORT_PROBE), NodeKind::Button, probe_r, true, true);
     draw_button(
         c,
@@ -1970,7 +1974,7 @@ fn draw_settings_body(
         if zh { "导出硬件诊断报告 (probe.txt)" } else { "Export Hardware Probe Report" },
         interaction.state_for(HitId(ID_SET_EXPORT_PROBE), true, false),
     );
-    y += 34.0;
+    y += 31.0;
 
     c.draw_line_snapped(PointF::new(ix, y), PointF::new(ix + iw, y), 1.0, dpi, theme.divider);
     y += 8.0;
@@ -2019,7 +2023,7 @@ fn draw_settings_body(
     if let Some(msg) = probe_feedback {
         c.draw_text(
             msg,
-            RectF::new(ix, y + 30.0, iw, 18.0),
+            RectF::new(ix, y + 29.0, iw, 18.0),
             TextStyle::Caption,
             theme.accent,
             HAlign::Center,

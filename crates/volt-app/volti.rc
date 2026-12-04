@@ -17,11 +17,11 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "EvanR"
+            VALUE "CompanyName", "EvanRar"
             VALUE "FileDescription", "Volti - Lightweight Native Peripheral Battery Monitor"
             VALUE "FileVersion", "0.2.0.0"
             VALUE "InternalName", "volti.exe"
-            VALUE "LegalCopyright", "Copyright (C) 2026 EvanR (GPL-3.0-or-later)"
+            VALUE "LegalCopyright", "Copyright (C) 2026 EvanRar (GPL-3.0-or-later)"
             VALUE "OriginalFilename", "volti.exe"
             VALUE "ProductName", "Volti"
             VALUE "ProductVersion", "0.2.0.0"

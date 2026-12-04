@@ -9,7 +9,7 @@
 
 ## Built-in Security Practices
 
-- **No Static Network / Telemetry Footprint**: Volti has zero telemetry and collects no analytics. When enabled, update checks only perform HTTPS `GET` requests to the public GitHub Releases API (`https://api.github.com/repos/EvanR/Volti/releases/latest`) via dynamically loaded `winhttp.dll`.
+- **No Static Network / Telemetry Footprint**: Volti has zero telemetry and collects no analytics. When enabled, update checks only perform HTTPS `GET` requests to the public GitHub Releases API (`https://api.github.com/repos/EvanRar/Volti/releases/latest`) via dynamically loaded `winhttp.dll`.
 - **Mandatory SHA-256 Verification Before Self-Update**: Downloaded `volti.exe` payloads must match the 64-character hex digest in `SHA256SUMS.txt` (verified via Windows `bcrypt.dll`) and pass basic PE validation before replacing the local executable.
 - **Least Privilege**: Per-user installation into `%LOCALAPPDATA%\Programs\Volti` requires no Administrator (`UAC`) privileges (`requestedExecutionLevel level="asInvoker"`).
 

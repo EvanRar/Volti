@@ -8,6 +8,7 @@
 //! - Mixed setups where both Xbox One (GIP/BT) and Xbox 360 (XInput) gamepads are active.
 
 use crate::frame::RawReading;
+use crate::protocols::fmt_proto_id;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use volt_model::{ConnectionKind, DeviceKind, PowerState};
@@ -35,6 +36,16 @@ pub struct GipPollResult {
     pub debug_lines: Vec<String>,
 }
 
+fn has_any_xinput_controller() -> bool {
+    let Some(api) = load_xinput_api() else {
+        return false;
+    };
+    unsafe {
+        let mut state = XInputState::default();
+        (0..4u32).any(|slot| (api.get_state)(slot, &mut state) == 0)
+    }
+}
+
 fn query_xinput_raw_slot(slot: u32) -> Option<XInputBatteryInformation> {
     let api = load_xinput_api()?;
     unsafe {
@@ -51,6 +62,20 @@ fn query_xinput_raw_slot(slot: u32) -> Option<XInputBatteryInformation> {
         } else {
             None
         }
+    }
+}
+
+fn win_battery_status_name(s: WinBatteryStatus) -> &'static str {
+    if s == WinBatteryStatus::Charging {
+        "Charging"
+    } else if s == WinBatteryStatus::Discharging {
+        "Discharging"
+    } else if s == WinBatteryStatus::Idle {
+        "Idle"
+    } else if s == WinBatteryStatus::NotPresent {
+        "NotPresent"
+    } else {
+        "Other"
     }
 }
 
@@ -72,7 +97,7 @@ pub fn resolve_wgi_gip_battery(
         _ => PowerState::Discharging,
     };
     let mut is_estimated = false;
-    let mut proto = format!("Xbox One (GIP) · {vid:04X}:{pid:04X}");
+    let mut proto = fmt_proto_id("Xbox One (GIP)", vid, pid);
 
     if vid != 0x045E && ((rem == 100 && full == 1000) || (pct <= 10 && status == WinBatteryStatus::Idle))
         && let Some(bi) = xinput_pad
@@ -84,19 +109,19 @@ pub fn resolve_wgi_gip_battery(
             } else {
                 PowerState::Full
             };
-            proto = format!("Xbox One GIP (Wired) · {vid:04X}:{pid:04X}");
+            proto = fmt_proto_id("Xbox One GIP (Wired)", vid, pid);
         } else if let Some(xp) = map_xinput_battery(bi.battery_type, bi.battery_level)
             && xp > pct
         {
             pct = xp;
             is_estimated = true;
-            proto = format!("Xbox One GIP + XInput · {vid:04X}:{pid:04X}");
+            proto = fmt_proto_id("Xbox One GIP + XInput", vid, pid);
         } else if status == WinBatteryStatus::Idle
             && rem == 100
             && full == 1000
             && bi.battery_type == 0xFF
         {
-            proto = format!("Xbox One GIP (10% fallback) · {vid:04X}:{pid:04X}");
+            proto = fmt_proto_id("Xbox One GIP (10% fallback)", vid, pid);
         }
     }
 
@@ -110,6 +135,34 @@ pub fn poll_gaming_input_batteries(
     hid_ifaces: &[crate::hid::HidInterfaceInfo],
 ) -> GipPollResult {
     let mut res = GipPollResult::default();
+    let has_hid_gamepad = hid_ifaces.iter().any(|i| {
+        (i.usage_page == 0x0001 && matches!(i.usage, 0x0004 | 0x0005))
+            || matches!(i.vid, 0x3537 | 0x054C | 0x2DC8)
+            || (i.vid == 0x045E
+                && matches!(
+                    i.pid,
+                    0x028E
+                        | 0x028F
+                        | 0x02A1
+                        | 0x02DD
+                        | 0x02E0
+                        | 0x02E3
+                        | 0x02EA
+                        | 0x02FD
+                        | 0x02FF
+                        | 0x0719
+                        | 0x0B00
+                        | 0x0B05
+                        | 0x0B12
+                        | 0x0B13
+                        | 0x0B20
+                        | 0x0B22
+                ))
+    });
+    if !has_hid_gamepad && !has_any_xinput_controller() {
+        return res;
+    }
+
     let Ok(mut controllers) = RawGameController::RawGameControllers() else {
         return res;
     };
@@ -188,9 +241,15 @@ pub fn poll_gaming_input_batteries(
             && full == 1000
             && xinput_pad.is_some_and(|b| b.battery_type == 0 && b.battery_level == 0);
 
+        let xi_desc = xinput_pad.map_or_else(
+            || "none".to_string(),
+            |b| format!("{:02X}:{:02X}", b.battery_type, b.battery_level),
+        );
+        let st_name = win_battery_status_name(status);
+
         let (pct_opt, power_state, is_estimated, proto_label) = if is_bogus_wgi_stub {
             res.debug_lines.push(format!(
-                "{name} ({vid:04X}:{pid:04X}) display=\"{raw_name}\" rem={rem} full={full} status={status:?} xinput={xinput_pad:?} -> marked unknown (bogus 100/1000 WGI stub)"
+                "{name} ({vid:04X}:{pid:04X}) display=\"{raw_name}\" rem={rem} full={full} status={st_name} xinput={xi_desc} -> marked unknown (bogus 100/1000 WGI stub)"
             ));
             let ps = match status {
                 WinBatteryStatus::Charging => PowerState::Charging,
@@ -200,13 +259,13 @@ pub fn poll_gaming_input_batteries(
                 None,
                 ps,
                 false,
-                format!("Xbox/HID (未上报电量) · {vid:04X}:{pid:04X}"),
+                fmt_proto_id("Xbox/HID (未上报电量)", vid, pid),
             )
         } else {
             let (pct, ps, est, lbl) =
                 resolve_wgi_gip_battery(vid, pid, rem, full, status, xinput_pad);
             res.debug_lines.push(format!(
-                "{name} ({vid:04X}:{pid:04X}) display=\"{raw_name}\" rem={rem} full={full} status={status:?} xinput={xinput_pad:?} -> {pct}% ({lbl})"
+                "{name} ({vid:04X}:{pid:04X}) display=\"{raw_name}\" rem={rem} full={full} status={st_name} xinput={xi_desc} -> {pct}% ({lbl})"
             ));
             (Some(pct), ps, est, lbl)
         };
