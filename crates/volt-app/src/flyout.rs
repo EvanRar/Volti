@@ -1256,9 +1256,9 @@ fn draw_flyout_devices_body(
         );
         c.draw_text(
             if zh {
-                "支持 2.4G / 蓝牙 / 星闪 / Xbox One / Xbox 360 / GameSir"
+                "支持鼠标/键盘/耳机/手柄/音箱 · 2.4GHz / 蓝牙 / 星闪 / Xbox"
             } else {
-                "Supports 2.4G / BT / NearLink / Xbox One / Xbox 360 / GameSir"
+                "Mice, Keyboards, Headsets, Gamepads · 2.4GHz / BT / NearLink / Xbox"
             },
             RectF::new(empty_r.x + 14.0, empty_r.y + 38.0, empty_r.width - 28.0, 20.0),
             TextStyle::Caption,

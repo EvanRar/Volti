@@ -3,7 +3,7 @@
   <h1>Volti</h1>
   <p>
     <strong>Lightweight Native Wireless Peripheral Battery Monitor for Windows 11</strong><br />
-    Pure Rust + Direct2D · 2.4GHz, Bluetooth, NearLink & Gamepads · <b>0% Idle CPU</b>, <b>~0.14 MB RAM</b>, <b>669 KB</b> Standalone EXE
+    Pure Rust + Direct2D · Mice, Keyboards, Headsets, Gamepads & Speakers · 2.4GHz, Bluetooth, NearLink & Xbox · <b>0% Idle CPU</b>, <b>~0.14 MB RAM</b>, <b>669 KB</b> EXE
   </p>
   <p>
     <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.1" src="https://img.shields.io/badge/release-v0.2.1-8CA3BE?style=flat-square" /></a>
@@ -69,9 +69,9 @@ Measured directly from the `v0.2.1` Release build (`dist/volti.exe`, Windows 11 
 
 | Metric | Measured Result | Notes |
 | --- | --- | --- |
-| **Standalone EXE** | **669.00 KB** (`685,056 B`) | Static `libvcruntime` + OS-native UCRT — zero `VCRUNTIME140.dll` dependency |
-| **Portable ZIP** | **351.28 KB** (`359,706 B`) | Includes `volti.exe`, `LICENSE`, and notices |
-| **Inno Setup Installer** | **2.25 MB** (`2,359,580 B`) | Per-user install (`%LOCALAPPDATA%\Programs\Volti`), no UAC prompt |
+| **Standalone EXE** | **669.50 KB** (`685,568 B`) | Static `libvcruntime` + OS-native UCRT — zero `VCRUNTIME140.dll` dependency |
+| **Portable ZIP** | **351.58 KB** (`360,013 B`) | Includes `volti.exe`, `LICENSE`, and notices |
+| **Inno Setup Installer** | **2.25 MB** (`2,362,615 B`) | Auto-localized EN/ZH per-user install (`%LOCALAPPDATA%\Programs\Volti`), no UAC prompt |
 | **Cold / Warm Startup** | **85 ms / 30 ms** | Process launch to host & flyout window readiness |
 | **Post-Boot Idle Memory** | **0.05–0.14 MB** (Private WS) | `0.21–0.30 MB` total WS (`3.44 MB` Commit); lazy WinRT & DirectWrite |
 | **Post-Close Trimmed RAM** | **0.56 MB** (Private WS) | `2.16 MB` total WS; immediate DIB release & 400 ms idle working-set trim |

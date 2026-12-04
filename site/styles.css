@@ -377,18 +377,65 @@ html[data-site-theme="light"] .navbar {
   align-items: center;
   gap: 9px;
   font-weight: 600;
-  font-size: 13.5px;
+  font-size: 13px;
 }
 .wf-row-sub {
-  font-size: 11.2px;
+  font-size: 11px;
   opacity: 0.68;
-  margin: 5px 0 6px;
+  margin-top: 2px;
 }
+.wf-pro-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.wf-pro-r {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+.wf-pro-col {
+  width: 96px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+.wf-chg-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1.5px 6px;
+  border-radius: 99px;
+  background: rgba(109, 213, 156, 0.16);
+  color: #6dd59c;
+}
+.win-flyout[data-surface="light-acrylic"] .wf-chg-pill,
+.win-flyout[data-surface="light-mica"] .wf-chg-pill {
+  background: rgba(30, 130, 76, 0.14);
+  color: #1e824c;
+}
+.wf-pro-foot {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255,255,255,0.08);
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  opacity: 0.62;
+}
+.win-flyout[data-surface="light-acrylic"] .wf-pro-foot,
+.win-flyout[data-surface="light-mica"] .wf-pro-foot {
+  border-top-color: rgba(15, 23, 42, 0.08);
+}
+.wf-chev { opacity: 0.45; font-size: 13px; }
 .wf-track {
-  height: 5.5px;
+  height: 4px;
   border-radius: 999px;
   background: rgba(128, 142, 165, 0.22);
   overflow: hidden;
+  width: 100%;
 }
 .wf-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
 .wf-compact-row {
