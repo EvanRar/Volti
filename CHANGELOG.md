@@ -1,7 +1,18 @@
 # Changelog
 
-All notable changes to **Volti** are documented in this file.
+All notable changes to **Volti · 伏微** are documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.2.1] - 2026-12-04
+
+### Added
+- **Chinese Display Name (`Volti · 伏微`) & Showcase Suite**: Introduced **伏微** as the Chinese showcase/documentation brand name (keeping pure **Volti** inside the binary UI), multi-theme showcase graphics, multi-language docs (`README.md`, `README_EN.md`, `README_TW.md`, `README_JA.md`), and the interactive `site/` product showcase.
+
+### Improved
+- **Deep Idle Memory & Binary Size Trim**:
+  - Added zero-cost HID/XInput pre-checks to avoid activating `Windows.Gaming.Input` WinRT/threadpools when no gamepad is attached (and excluded virtual `045E:0111` HID VHF drivers), and skipped WinRT Bluetooth queries for PnP-confirmed offline devices.
+  - Switched DirectWrite (`DWriteCreateFactory`, 17 `IDWriteTextFormat` styles unified onto `Segoe UI Variable Text`, `ID2D1Layer`) to lazy on-demand creation, detached top-level IME on `VoltiQuickFlyoutWindow`, added a taskbar-bar FNV-1a render cache, released hidden flyout DIB buffers immediately, shortened idle trim timer to `400 ms`, and delayed background auto-update checks to 5 minutes post-launch.
+  - Deduplicated protocol ID formatters, stripped runtime `Debug` formatting tables, and tightened `/OPT:ICF=4` linker flags, reducing release binary size to `669 KB` and idle Private Working Set to `0.05–0.14 MB` (`0.56 MB` post-close).
 
 ## [0.2.0] - 2026-12-04
 

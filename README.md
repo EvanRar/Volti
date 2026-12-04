@@ -1,66 +1,84 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/volti-wordmark-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="assets/volti-wordmark-light.svg">
-    <img alt="Volti" src="assets/volti-wordmark-dark.svg" width="420">
-  </picture>
-</p>
+<div align="center">
+  <img src="assets/volti-icon-256.png" alt="Volti Icon" width="92" />
+  <h1>Volti · 伏微</h1>
+  <p>
+    <strong>Windows 11 原生轻量无线外设电量监控工具</strong><br />
+    纯 Rust + Direct2D 打造 · 2.4GHz / 蓝牙 / 星闪 / 无线手柄一处掌控 · 静默常驻 <b>0% CPU</b>、<b>0.14 MB</b> 内存、<b>669 KB</b> 单文件即用
+  </p>
+  <p>
+    <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.1" src="https://img.shields.io/badge/release-v0.2.1-8CA3BE?style=flat-square" /></a>
+    <a href="LICENSE"><img alt="License GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0-007EC6?style=flat-square" /></a>
+    <img alt="Platform Windows 10/11 x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-007EC6?style=flat-square" />
+    <img alt="Binary 669 KB" src="https://img.shields.io/badge/size-669%20KB-44CC11?style=flat-square" />
+    <img alt="Idle CPU 0%" src="https://img.shields.io/badge/idle%20CPU-0%25-44CC11?style=flat-square" />
+    <img alt="Idle RAM ~0.14 MB" src="https://img.shields.io/badge/idle%20RAM-~0.14%20MB-6366F1?style=flat-square" />
+  </p>
+  <p>
+    <b>简体中文</b> ·
+    <a href="README_EN.md">English</a> ·
+    <a href="README_TW.md">繁體中文</a> ·
+    <a href="README_JA.md">日本語</a>
+  </p>
+  <p>
+    <a href="https://github.com/EvanRar/Volti/releases/latest"><b>Releases 下载</b></a> ·
+    <a href="site/index.html">交互式介绍网页源码 (site/)</a> ·
+    <a href="docs/SUPPORTED_DEVICES.md">支持外设清单</a> ·
+    <a href="CHANGELOG.md">更新日志</a>
+  </p>
+</div>
 
-<h3 align="center">Windows 11 原生轻量无线外设电量监控工具</h3>
+<br />
 
 <p align="center">
-  纯 Rust + Direct2D 原生打造 · 2.4G / 蓝牙 / 星闪 / Xbox 手柄一处掌握 · 静默常驻 <b>0% CPU</b>、<b>&lt; 0.2 MB</b> 内存，<b>669 KB</b> 单文件即用
-</p>
-
-<p align="center">
-  <b>简体中文</b>
-  ·
-  <a href="README_EN.md">English</a>
-  ·
-  <a href="https://github.com/EvanRar/Volti/releases/latest"><b>Releases 下载</b></a>
-  ·
-  <a href="docs/SUPPORTED_DEVICES.md">支持外设清单</a>
-  ·
-  <a href="CHANGELOG.md">更新日志</a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Version v0.2.0" src="https://img.shields.io/badge/version-v0.2.0-8CA3BE"></a>
-  <a href="LICENSE"><img alt="License GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-007EC6"></a>
-  <img alt="Platform Windows 10/11 x64" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-007EC6">
-  <img alt="Binary 669 KB" src="https://img.shields.io/badge/size-669%20KB-44CC11">
-  <img alt="Idle CPU 0%" src="https://img.shields.io/badge/idle%20CPU-0%25-44CC11">
-  <img alt="Idle RAM ~0.14 MB" src="https://img.shields.io/badge/idle%20RAM-~0.14%20MB-6366F1">
+  <img src="assets/showcase-hero-zh.png" alt="Volti 伏微 主视觉与双视图预览" width="100%" />
 </p>
 
 ---
 
 ## 核心特性
 
-- **原生融合 Win11 视觉**：面板与三级右键菜单采用 Direct2D + DirectWrite + DWM Transient Acrylic 渲染，随系统深浅色与壁纸通透融为一体，不引入 Chromium / Electron / WebView2 / .NET 运行时。
+- **原生融合 Win11 视觉**：面板与三级右键菜单采用 Direct2D + DirectWrite + DWM Transient Acrylic 渲染，随系统深浅色与壁纸通透融为一体，零 Chromium / Electron / WebView2 / .NET 运行时依赖。
 - **即开即看的四种电量载体**：
   - **托盘图标**：默认以透明背景矢量 `V•` 标志静默常驻（悬停查看全部设备电量），也可在设置中切换「环形图标 / 渐变剪影 / 极简数字」及 `100% / 125% / 150%` 缩放，或开启多设备独立图标。
   - **任务栏内联条 & 桌面浮窗**：支持 8 套微组件样式，点击直接弹出主面板，充电中显示蓝色高亮与闪电角标，仅在全屏独占游戏/视频时自动避让。
-  - **双模式主面板**：「简约（Min）」一眼扫全设备，「专业（Pro）」展示协议路径、实时轮询策略与设备状态，顶部一键切换；支持无边框原位输入法重命名、7 种设备图标自定义与设备隐藏。
-- **自适应轮询（Adaptive Polling）+ 智能免打扰**：根据电量区间与插线充电状态动态伸缩采样周期；`CfgMgr32` 零打开监听 USB 热插拔与息屏暂停轮询；全屏应用时自动推迟普通低电提示，仅保留 ≤4% 紧急预警。
-- **广泛外设即插即用**：内置多品牌 2.4GHz / 星闪 NearLink / 罗技 HID++ / Xbox One (GIP) & Xbox 360 (XInput) / 蓝牙 BLE 与 Apple AirPods 邻近广播解析，同时提供免重编译的 `devices.ini` 自定义规则与 `--probe` 抓包工具。
+  - **双模式主面板**：「简约（Min）」一眼扫全设备，「专业（Pro）」展示协议路径、实时轮询策略与预估续航，顶部一键切换；支持无边框原位中文输入法重命名、7 类矢量图标自定义与设备隐藏。
+- **自适应轮询 + 智能免打扰**：根据电量区间与插线充电状态动态伸缩采样周期；`CfgMgr32` 零打开监听 USB 热插拔与息屏挂起；全屏应用时自动推迟普通低电提示，仅保留 `≤ 4%` 紧急预警。
+- **广泛外设即插即用**：内置多品牌 2.4GHz / 星闪 NearLink / 罗技 HID++ / Xbox One (GIP) & Xbox 360 (XInput) / 蓝牙 BLE 与 Apple AirPods 邻近广播解析，提供 `--probe` 抓包工具与免重编译 `devices.ini` 自定义规则。
 
 ---
 
-## 实测性能与体积（v0.2.0）
+## 多主题外观 · 托盘与任务栏微组件
 
-以下数据均基于当前源码编译的 Release 产物（`dist/volti.exe`，Windows 11 16 逻辑核心实机测试）真实采样：
+> 支持深色 / 浅色 / 跟随系统主题，提供 **Acrylic 磨砂 / Mica 云母 / 纯色背景**，搭配 4 套透明底矢量托盘图标与 5 套任务栏内联组件样式：
+
+<p align="center">
+  <img src="assets/showcase-themes-zh.png" alt="Volti 多主题外观与桌面微组件样式展示" width="100%" />
+</p>
+
+---
+
+## 交互设计与工程细节
+
+<p align="center">
+  <img src="assets/showcase-bento-zh.png" alt="Volti 交互设计与底层工程细节" width="100%" />
+</p>
+
+---
+
+## 实测性能与体积（v0.2.1）
+
+以下数据均基于 `v0.2.1` Release 产物（`dist/volti.exe`，Windows 11 x64，16 逻辑核心实机测试）真实采样：
 
 | 指标 | 实测数据 | 说明 |
 | --- | --- | --- |
 | **独立可执行文件** | **669.00 KB**（`685,056 B`） | 静态链接 `libvcruntime`（仅用系统内置 UCRT），零 `VCRUNTIME140.dll` 依赖 |
-| **便携压缩包（ZIP）** | **351.30 KB**（`359,731 B`） | 含 `volti.exe`、`LICENSE` 与第三方声明 |
-| **安装程序（Inno Setup）** | **2.25 MB**（`2,359,524 B`） | Per-User 安装，无需管理员 UAC 权限 |
+| **便携压缩包（ZIP）** | **351.28 KB**（`359,706 B`） | 含 `volti.exe`、`LICENSE` 与第三方声明 |
+| **安装程序（Inno Setup）** | **2.25 MB**（`2,359,580 B`） | Per-User 安装，无需管理员 UAC 权限 |
 | **冷 / 热启动时间** | **85 ms / 30 ms** | 从启动到宿主窗口与面板句柄就绪 |
 | **开机静默常驻内存** | **0.05–0.14 MB**（Private WS） | 总工作集仅 `0.21–0.30 MB`（Commit `3.44 MB`），WinRT 与 DirectWrite 均按需延迟初始化 |
 | **关闭面板后回落内存** | **0.56 MB**（Private WS） | 总工作集 `2.16 MB`；关闭面板即刻释放 DIB 与编辑框，400 ms 后自动修剪工作集 |
 | **空闲 CPU 占用** | **0.0000%**（`0.0 ms` 累计 CPU） | 10 秒静态空闲窗口零轮询唤醒；后台等待完全挂起 |
-| **单帧绘制耗时** | **~2.87 ms** | 远低于 60Hz (`16.67 ms`) 与 120Hz (`8.33 ms`) 帧预算 |
+| **单帧绘制耗时** | **~2.87–3.40 ms** | 远低于 60Hz (`16.67 ms`) 与 120Hz (`8.33 ms`) 帧预算 |
 | **PE 静态导入表** | **零网络 / 零运行库包依赖** | `winhttp.dll` 与 `bcrypt.dll` 仅在更新时按需加载并立即卸载 |
 
 ---
@@ -69,14 +87,14 @@
 
 前往 [GitHub Releases](https://github.com/EvanRar/Volti/releases/latest) 选择以下任一方式获取：
 
-1. **安装版（推荐）**：下载 **`Volti-Setup-v0.2.0-x64.exe`**
+1. **安装版（推荐）**：下载 **`Volti-Setup-v0.2.1-x64.exe`**
    - 安装到 `%LOCALAPPDATA%\Programs\Volti`，**不弹出 UAC 权限框**；
    - 自动优雅关闭旧版本后覆盖升级，用户配置 `%APPDATA%\Volti\config.ini` 完整保留；
    - 支持从「Windows 设置 → 应用 → 已安装的应用」一键干净卸载。
-2. **绿色便携版**：下载 **`Volti-v0.2.0-x64-portable.zip`** 或单个 **`volti.exe`**
+2. **绿色便携版**：下载 **`Volti-v0.2.1-x64-portable.zip`** 或单个 **`volti.exe`**
    - 解压即运行；如需完全便携规则文件，将 `devices.ini` 放在 `volti.exe` 同目录即可。
 
-> **关于 Windows SmartScreen 与自动更新**：
+> **关于 Windows SmartScreen 与内置更新**：
 > - 开源个人项目暂未购买商业 EV 代码签名证书，首次运行新版本时若触发 Windows Defender SmartScreen 提示，可核对 Release 页面附带的 `SHA256SUMS.txt` 校验和，或自行从源码编译。
 > - **内置轻量自更新**：Volti 内置零常驻依赖的 `WinHTTP` 更新器（可在 **设置 → 自动检查更新** 中一键关闭）。触发升级时将从 GitHub Releases 下载新版并强制使用 Windows `BCrypt` 校验 **SHA-256** 后，原子替换本地程序并无感重启。
 
@@ -84,7 +102,7 @@
 
 ## 支持的外设生态总览
 
-完整覆盖清单请参阅 [**支持的外设与协议清单**](docs/SUPPORTED_DEVICES.md)：
+完整覆盖清单与自定义规则指南请参阅 [**支持的外设与协议清单**](docs/SUPPORTED_DEVICES.md)：
 
 - **游戏手柄**：Xbox One / Series / Elite (GIP)、Xbox 360 (XInput)、GameSir（G7 Pro / Cyclone 2 / Super Nova / Nova 2 Lite）、Flydigi 飞智、Beitong 北通、Sony DualSense / DualShock 4、Switch Pro / Joy-Con、8BitDo 等。
 - **无线鼠键**：Logitech HID++（Lightspeed / Bolt / Unifying）、Razer 90B / 耳机 PA、Corsair Bragi、SteelSeries、HyperX、ASUS ROG OMNI / Direct、Rapoo Gen1/Gen2/星闪、ATK / VXE / VGN、MCHOSE、ZOWIE、VAXEE、WLmouse、LAMZU、Keychron、WOBKEY、PMO、RongYuan F7（含休眠态电量保持）、VIA/QMK 键盘等。
@@ -107,11 +125,12 @@ crates/
 ├── volt-model/    # 零 WinAPI 依赖的数据契约、颜色/主题枚举与自适应刷新模型
 ├── volt-core/     # HID/HID++/BLE/XInput/GIP 引擎、CfgMgr32 热插拔、配置、通知与 WinHTTP 自更新器
 ├── volt-ui/       # 原生 Direct2D / DirectWrite / DWM Acrylic 控件、纯矢量图标与托盘绘制
-├── volt-app/      # volti.exe 正式主程序（不含调试画廊，内嵌图标、Manifest 与版本信息）
+├── volt-app/      # volti.exe 正式主程序（内嵌图标、Manifest 与版本信息）
 └── volt-gallery/  # 仅开发用 UI 控件预览沙盒（不随正式版发布）
-assets/            # Volti 品牌 SVG 标识与多分辨率 volti.ico
+assets/            # Volti 品牌标识、多分辨率 volti.ico 与多主题介绍图
+site/              # 交互式双语产品介绍网页（支持直接托管到 Cloudflare Pages / GitHub Pages）
 installer/         # Inno Setup Per-User 安装脚本
-scripts/           # 图标生成、发布编译与一键打包脚本
+scripts/           # 图标生成、介绍图渲染、发布编译与一键打包脚本
 ```
 
 ### 本地编译与打包
@@ -138,4 +157,5 @@ cargo test --workspace
 
 ## 开源协议与致谢
 
-本项目基于 **[GNU General Public License v3.0 or later (`GPL-3.0-or-later`)](LICENSE)** 开源。第三方协议致谢与声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 本项目以 **[GNU General Public License v3.0 or later (GPL-3.0-or-later)](LICENSE)** 协议开源；
+- 第三方引用与协议声明请参阅 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，安全漏洞反馈请参阅 [SECURITY.md](SECURITY.md)。
