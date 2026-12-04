@@ -29,13 +29,20 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 LicenseFile=..\LICENSE
+LanguageDetectionMethod=uilanguage
+ShowLanguageDialog=auto
 
 [Languages]
+Name: "chinesesimplified"; MessagesFile: "compiler:Default.isl,ChineseSimplified.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[CustomMessages]
+chinesesimplified.AutoStartTask=开机静默自启动 Volti
+english.AutoStartTask=Launch Volti silently when Windows starts
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "autostart"; Description: "Launch Volti silently when Windows starts"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "autostart"; Description: "{cm:AutoStartTask}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
 Source: "..\target\release\volti.exe"; DestDir: "{app}"; Flags: ignoreversion
