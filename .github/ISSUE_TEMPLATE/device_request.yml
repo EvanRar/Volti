@@ -1,0 +1,35 @@
+name: Device Support Request
+description: Request battery support or calibration for a wireless mouse, keyboard, headset, or gamepad
+labels: ["enhancement", "device-support"]
+body:
+  - type: input
+    id: device
+    attributes:
+      label: Brand & Exact Model
+      placeholder: "e.g. GameSir G7 Pro / MCHOSE A7 Ultra / Attack Shark X3"
+    validations:
+      required: true
+  - type: dropdown
+    id: conn
+    attributes:
+      label: Connection Mode(s) Tested
+      multiple: true
+      options:
+        - 2.4GHz Wireless Dongle
+        - Bluetooth / BLE
+        - Wired USB
+    validations:
+      required: true
+  - type: input
+    id: actual_batt
+    attributes:
+      label: Actual Battery % (from vendor app or OS if known)
+      placeholder: "e.g. 85% (discharging)"
+  - type: textarea
+    id: probe
+    attributes:
+      label: Output of `volti.exe --probe` (or Settings -> Export Probe Report)
+      description: Required for 2.4GHz HID & gamepad reverse-engineering.
+      render: text
+    validations:
+      required: true

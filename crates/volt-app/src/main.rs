@@ -1,0 +1,1082 @@
+#![windows_subsystem = "windows"]
+
+//! Volti formal Windows 11 peripheral battery monitor (`GPL-3.0-or-later`).
+//! Strictly excludes `volt-gallery` and minimizes idle footprint via:
+//! - Software Direct2D (`ID2D1DCRenderTarget`) with zero D3D11/DXGI GPU driver overhead
+//! - Win11 Transient Acrylic flyout & Fluent Acrylic context menu + layered transparent taskbar bar
+//! - Lazy `FlyoutWindow` DIB allocation dropped 1.2s after hide + `K32EmptyWorkingSet`
+//! - Non-input windows detached from IME (`ImmAssociateContext`) & zero static network/CRT deps
+//! - Dedicated MTA worker sleeping on `WaitForSingleObject(wake_event, adaptive_wait_ms)` (0% idle CPU)
+//! - Zero-open `CfgMgr32` hotplug diffing + OS `WM_DEVICECHANGE` / display power events.
+
+mod flyout;
+mod menu;
+mod taskbar_bar;
+mod tray;
+mod widget;
+
+use flyout::{
+    FEVT_APPLY_UPDATE, FEVT_CHECK_UPDATES, FEVT_CONFIG_CHANGED, FEVT_EXPORT_PROBE,
+    FEVT_REFRESH_NOW, FlyoutWindow, WM_VOLT_FLYOUT_EVENT,
+};
+use menu::{
+    FluentMenuWindow, MCMD_CHECK_UPDATES, MCMD_EXIT, MCMD_OPEN_FLYOUT, MCMD_OPEN_SETTINGS,
+    MCMD_REFRESH, MCMD_SET_BACKDROP, MCMD_SET_BAR_STYLE, MCMD_SET_FLYOUT_MODE, MCMD_SET_THEME,
+    MCMD_SET_TRAY_STYLE, MCMD_TOGGLE_AUTOSTART, MCMD_TOGGLE_BAR, MCMD_TOGGLE_MULTI_TRAY,
+    MCMD_TOGGLE_WIDGET, WM_VOLT_MENU_CMD,
+};
+use std::collections::{HashMap, VecDeque};
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use taskbar_bar::{BCMD_SHOW_MENU, BCMD_TOGGLE_FLYOUT, TASKBAR_BAR_STYLES, TaskbarBarWindow, WM_VOLT_BAR_CMD};
+use tray::{TrayController, WM_VOLT_TRAY, decode_tray_notify_msg, smoke_render_tray_hicon};
+use volt_core::config::{app_data_dir, set_autostart};
+use volt_core::{
+    AdaptiveScheduler, AppConfig, CURRENT_VERSION, NotificationEngine, NotificationEvent,
+    NotificationKind, UpdateCheckResult, UpdateInfo, VoltEngine, check_for_updates,
+    cleanup_old_executable, detect_smart_dnd, download_and_install_update,
+};
+use volt_model::{BackdropMode, DeviceSnapshot, DndState, FlyoutMode, Locale, RefreshPolicy, ThemeMode, TrayIconStyle, WidgetStyle};
+use widget::{
+    WCMD_DISABLE_WIDGET, WCMD_OPEN_FLYOUT, WCMD_POS_CHANGED, WCMD_STYLE_CHANGED,
+    WM_VOLT_WIDGET_CMD, WidgetWindow,
+};
+use windows::Win32::Devices::HumanInterfaceDevice::HidD_GetHidGuid;
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HMODULE, HWND, LPARAM, LRESULT,
+    POINT, WPARAM,
+};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{
+    HPOWERNOTIFY, POWERBROADCAST_SETTING, RegisterPowerSettingNotification,
+    UnregisterPowerSettingNotification,
+};
+use windows::Win32::System::ProcessStatus::{
+    K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    PROCESS_MEMORY_COUNTERS_EX2,
+};
+use windows::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, GetCurrentProcess, SetEvent, WaitForSingleObject,
+};
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::Input::Ime::{HIMC, ImmAssociateContext};
+use windows::Win32::UI::Shell::NIN_SELECT;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, DBT_DEVTYP_DEVICEINTERFACE,
+    DEV_BROADCAST_DEVICEINTERFACE_W, DEV_BROADCAST_HDR, DEVICE_NOTIFY_WINDOW_HANDLE,
+    DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW,
+    GetWindowLongPtrW, GWLP_USERDATA, HDEVNOTIFY, KillTimer, LoadIconW, MSG, PBT_APMRESUMEAUTOMATIC,
+    PBT_POWERSETTINGCHANGE, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterDeviceNotificationW, RegisterWindowMessageW, SetTimer, SetWindowLongPtrW,
+    TranslateMessage, UnregisterDeviceNotification, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+    WM_CONTEXTMENU, WM_CREATE, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_LBUTTONUP, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
+};
+use windows::core::{GUID, PCWSTR, w};
+
+const WM_VOLT_SNAPSHOT_READY: u32 = WM_APP + 2;
+const WM_VOLT_UPDATE_RESULT: u32 = WM_APP + 3;
+const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
+const TIMER_DEBOUNCE_HOTPLUG: usize = 10;
+const TIMER_DEBOUNCE_RESUME: usize = 11;
+const TIMER_AUTO_UPDATE: usize = 12;
+const GUID_CONSOLE_DISPLAY_STATE: GUID = GUID::from_u128(0x6FE69556_704A_47A0_8F24_C28D936FDA47);
+const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
+
+enum UpdateOutcome {
+    Checked { quiet: bool, result: UpdateCheckResult },
+    Installed(Result<(), String>),
+}
+
+pub fn disable_window_ime(hwnd: HWND) {
+    if !hwnd.is_invalid() {
+        unsafe {
+            let _ = ImmAssociateContext(hwnd, HIMC::default());
+        }
+    }
+}
+
+struct SharedState {
+    cfg: AppConfig,
+    force_rescan: bool,
+    display_is_off: bool,
+    latest_devices: Vec<DeviceSnapshot>,
+    latest_dnd: DndState,
+    pending_notifications: VecDeque<NotificationEvent>,
+}
+
+struct SendHandle(HANDLE);
+unsafe impl Send for SendHandle {}
+unsafe impl Sync for SendHandle {}
+
+struct SendHwnd(HWND);
+unsafe impl Send for SendHwnd {}
+unsafe impl Sync for SendHwnd {}
+
+fn main() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let is_updated = args.iter().any(|a| a == "--updated");
+    cleanup_old_executable(is_updated);
+
+    if args.iter().any(|a| a == "--probe") {
+        run_probe_cli();
+        unsafe { CoUninitialize() };
+        return;
+    }
+    if args.iter().any(|a| a == "--smoke-test") {
+        let code = run_smoke_test();
+        unsafe { CoUninitialize() };
+        std::process::exit(code);
+    }
+    let show_on_launch = args.iter().any(|a| a == "--show");
+
+    let show_msg_id = unsafe { RegisterWindowMessageW(w!("VoltiShowFlyoutMsg")) };
+    let mutex = unsafe { CreateMutexW(None, true, w!("Local\\VoltiBatteryMonitorSingleInstance")) };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        if let Ok(existing) = unsafe { FindWindowW(w!("VoltiHostWindow"), PCWSTR::null()) }
+            && !existing.is_invalid()
+        {
+            unsafe {
+                let _ = PostMessageW(Some(existing), show_msg_id, WPARAM(0), LPARAM(0));
+            }
+        }
+        if let Ok(m) = mutex
+            && !m.is_invalid()
+        {
+            unsafe {
+                let _ = CloseHandle(m);
+            }
+        }
+        unsafe { CoUninitialize() };
+        return;
+    }
+
+    run_resident_app(show_on_launch, show_msg_id);
+
+    if let Ok(m) = mutex
+        && !m.is_invalid()
+    {
+        unsafe {
+            let _ = CloseHandle(m);
+        }
+    }
+    unsafe { CoUninitialize() };
+}
+
+fn attach_parent_console_if_needed() {
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+fn run_probe_cli() {
+    attach_parent_console_if_needed();
+    let cfg = AppConfig::load_default();
+    let mut engine = VoltEngine::new();
+    let report = engine.generate_probe_report(&cfg);
+
+    let out_dir = app_data_dir();
+    let _ = std::fs::create_dir_all(&out_dir);
+    let _ = std::fs::write(out_dir.join("probe.txt"), &report);
+
+    let mut stdout = std::io::stdout().lock();
+    let _ = stdout.write_all(report.as_bytes());
+    let _ = stdout.flush();
+}
+
+fn read_private_ws_mb() -> f64 {
+    unsafe {
+        let proc_h = GetCurrentProcess();
+        let mut ex2 = PROCESS_MEMORY_COUNTERS_EX2 {
+            cb: core::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
+            ..Default::default()
+        };
+        if K32GetProcessMemoryInfo(
+            proc_h,
+            &mut ex2 as *mut PROCESS_MEMORY_COUNTERS_EX2 as *mut PROCESS_MEMORY_COUNTERS,
+            ex2.cb,
+        )
+        .as_bool()
+        {
+            return ex2.PrivateWorkingSetSize as f64 / (1024.0 * 1024.0);
+        }
+        let mut basic = PROCESS_MEMORY_COUNTERS {
+            cb: core::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..Default::default()
+        };
+        if K32GetProcessMemoryInfo(proc_h, &mut basic, basic.cb).as_bool() {
+            return basic.WorkingSetSize as f64 / (1024.0 * 1024.0);
+        }
+        0.0
+    }
+}
+
+fn run_smoke_test() -> i32 {
+    attach_parent_console_if_needed();
+    let cfg = AppConfig::load_default();
+    let mut engine = VoltEngine::new();
+    let res = engine.poll_once(&cfg, true);
+    let tray_ok = smoke_render_tray_hicon(&res.devices, &cfg);
+
+    let bar_ok = TaskbarBarWindow::create(HWND::default(), &cfg, &res.devices)
+        .map(|mut b| b.smoke_render(&cfg, &res.devices))
+        .unwrap_or(false);
+    let menu_ok = FluentMenuWindow::create(HWND::default(), &cfg)
+        .map(|mut m| m.smoke_paint(&cfg))
+        .unwrap_or(false);
+    let paint_us = match FlyoutWindow::create(HWND::default(), &cfg, &res.devices, DndState::Inactive)
+    {
+        Ok(mut flyout) => flyout.run_smoke_paint_cycle(),
+        Err(_) => 0,
+    };
+    let private_ws_mb = read_private_ws_mb();
+
+    let line = format!(
+        "VOLTI_APP_SMOKE_OK devices={} poll_ms={} paint_us={} private_ws_mb={:.2} tray_ok={} bar_ok={} menu_ok={}\n",
+        res.devices.len(),
+        res.elapsed_ms,
+        paint_us,
+        private_ws_mb,
+        tray_ok,
+        bar_ok,
+        menu_ok
+    );
+    let mut stdout = std::io::stdout().lock();
+    let _ = stdout.write_all(line.as_bytes());
+    let _ = stdout.flush();
+
+    if tray_ok && bar_ok && menu_ok && paint_us > 0 {
+        0
+    } else {
+        1
+    }
+}
+
+struct HostAppState {
+    cfg: AppConfig,
+    devices: Vec<DeviceSnapshot>,
+    dnd_state: DndState,
+    shared: Arc<Mutex<SharedState>>,
+    wake_event: HANDLE,
+    stop_flag: Arc<AtomicBool>,
+    show_msg_id: u32,
+    taskbar_created_msg: u32,
+    taskbar_dpi: u32,
+    tray: TrayController,
+    taskbar_bar: TaskbarBarWindow,
+    flyout: FlyoutWindow,
+    menu: FluentMenuWindow,
+    widget: Option<WidgetWindow>,
+    last_tray_left_at: Option<Instant>,
+    last_tray_right_at: Option<Instant>,
+    hdev_notify: HDEVNOTIFY,
+    hpower_notify: HPOWERNOTIFY,
+    initial_trim_done: bool,
+    update_busy: bool,
+    latest_update: Option<UpdateInfo>,
+}
+
+fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
+    let cfg = AppConfig::load_default();
+    let shared = Arc::new(Mutex::new(SharedState {
+        cfg: cfg.clone(),
+        force_rescan: true,
+        display_is_off: false,
+        latest_devices: Vec::new(),
+        latest_dnd: DndState::Inactive,
+        pending_notifications: VecDeque::new(),
+    }));
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let wake_event = unsafe { CreateEventW(None, false, true, PCWSTR::null()) }
+        .unwrap_or(HANDLE::default());
+
+    let hinst: HMODULE = match unsafe { GetModuleHandleW(None) } {
+        Ok(h) => h,
+        Err(_) => return,
+    };
+
+    unsafe {
+        let app_icon = LoadIconW(Some(hinst.into()), PCWSTR(1 as *const u16)).unwrap_or_default();
+        let wc = WNDCLASSEXW {
+            cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(host_wnd_proc),
+            hInstance: hinst.into(),
+            hIcon: app_icon,
+            lpszClassName: w!("VoltiHostWindow"),
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+    }
+
+    let host_hwnd = match unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("VoltiHostWindow"),
+            w!("Volti Host"),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+    } {
+        Ok(h) => h,
+        Err(_) => {
+            if !wake_event.is_invalid() {
+                unsafe { let _ = CloseHandle(wake_event); }
+            }
+            return;
+        }
+    };
+
+    let Ok(flyout) = FlyoutWindow::create(host_hwnd, &cfg, &[], DndState::Inactive) else {
+        unsafe {
+            let _ = DestroyWindow(host_hwnd);
+            if !wake_event.is_invalid() {
+                let _ = CloseHandle(wake_event);
+            }
+        }
+        return;
+    };
+    disable_window_ime(host_hwnd);
+    let Ok(taskbar_bar) = TaskbarBarWindow::create(host_hwnd, &cfg, &[]) else {
+        unsafe {
+            let _ = DestroyWindow(host_hwnd);
+            if !wake_event.is_invalid() {
+                let _ = CloseHandle(wake_event);
+            }
+        }
+        return;
+    };
+    disable_window_ime(host_hwnd);
+    let Ok(menu) = FluentMenuWindow::create(host_hwnd, &cfg) else {
+        unsafe {
+            let _ = DestroyWindow(host_hwnd);
+            if !wake_event.is_invalid() {
+                let _ = CloseHandle(wake_event);
+            }
+        }
+        return;
+    };
+    disable_window_ime(host_hwnd);
+
+    let widget = if cfg.widget_enabled {
+        WidgetWindow::create(host_hwnd, &cfg, &[]).ok()
+    } else {
+        None
+    };
+
+    let mut tray = TrayController::new(host_hwnd);
+    let taskbar_dpi = unsafe { GetDpiForSystem() }.max(96);
+    tray.sync(&[], &cfg, taskbar_dpi);
+
+    let hdev_notify = unsafe {
+        let mut dbi = DEV_BROADCAST_DEVICEINTERFACE_W {
+            dbcc_size: core::mem::size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32,
+            dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE.0,
+            dbcc_classguid: HidD_GetHidGuid(),
+            ..Default::default()
+        };
+        RegisterDeviceNotificationW(
+            HANDLE(host_hwnd.0),
+            &mut dbi as *mut DEV_BROADCAST_DEVICEINTERFACE_W as *const _,
+            DEVICE_NOTIFY_WINDOW_HANDLE,
+        )
+        .unwrap_or_default()
+    };
+    let hpower_notify = unsafe {
+        RegisterPowerSettingNotification(
+            HANDLE(host_hwnd.0),
+            &GUID_CONSOLE_DISPLAY_STATE,
+            DEVICE_NOTIFY_WINDOW_HANDLE,
+        )
+        .unwrap_or_default()
+    };
+
+    let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+    let mut host_state = Box::new(HostAppState {
+        cfg,
+        devices: Vec::new(),
+        dnd_state: DndState::Inactive,
+        shared: Arc::clone(&shared),
+        wake_event,
+        stop_flag: Arc::clone(&stop_flag),
+        show_msg_id,
+        taskbar_created_msg,
+        taskbar_dpi,
+        tray,
+        taskbar_bar,
+        flyout,
+        menu,
+        widget,
+        last_tray_left_at: None,
+        last_tray_right_at: None,
+        hdev_notify,
+        hpower_notify,
+        initial_trim_done: false,
+        update_busy: false,
+        latest_update: None,
+    });
+
+    unsafe {
+        SetWindowLongPtrW(host_hwnd, GWLP_USERDATA, (&*host_state) as *const HostAppState as isize);
+        if host_state.cfg.auto_check_updates {
+            let _ = SetTimer(Some(host_hwnd), TIMER_AUTO_UPDATE, 15_000, None);
+        }
+    }
+
+    if show_on_launch {
+        host_state
+            .flyout
+            .show_at_anchor(false, host_state.taskbar_bar.anchor_x_center());
+    }
+
+    let worker_shared = Arc::clone(&shared);
+    let worker_stop = Arc::clone(&stop_flag);
+    let worker_wake = SendHandle(wake_event);
+    let worker_host = SendHwnd(host_hwnd);
+
+    let worker = std::thread::spawn(move || {
+        let worker_wake = worker_wake;
+        let worker_host = worker_host;
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let mut engine = VoltEngine::new();
+        let mut scheduler = AdaptiveScheduler::new();
+        let mut notify_engine = NotificationEngine::new();
+
+        while !worker_stop.load(Ordering::Acquire) {
+            let (cfg_snap, force_rescan, pause_off, disp_off) = {
+                let mut g = worker_shared.lock().unwrap();
+                let f = g.force_rescan;
+                g.force_rescan = false;
+                (g.cfg.clone(), f, g.cfg.pause_on_display_off, g.display_is_off)
+            };
+
+            scheduler.set_display_policy(pause_off, disp_off);
+            if !scheduler.is_paused() {
+                let poll_res = engine.poll_once(&cfg_snap, force_rescan);
+                let dnd = if cfg_snap.smart_dnd {
+                    detect_smart_dnd()
+                } else {
+                    DndState::Inactive
+                };
+                let events = notify_engine.evaluate(
+                    &poll_res.devices,
+                    cfg_snap.notifications_enabled,
+                    cfg_snap.smart_dnd,
+                    dnd,
+                );
+
+                let policy_map: HashMap<String, RefreshPolicy> = poll_res
+                    .devices
+                    .iter()
+                    .map(|d| (d.id.clone(), d.refresh_policy))
+                    .collect();
+                scheduler.update_after_poll(Instant::now(), &poll_res.devices, &policy_map);
+
+                {
+                    let mut g = worker_shared.lock().unwrap();
+                    g.latest_devices = poll_res.devices;
+                    g.latest_dnd = dnd;
+                    for ev in events {
+                        g.pending_notifications.push_back(ev);
+                    }
+                }
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(worker_host.0),
+                        WM_VOLT_SNAPSHOT_READY,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+
+            let wait_ms = scheduler.next_wait_ms(Instant::now());
+            if !worker_wake.0.is_invalid() {
+                unsafe {
+                    let _ = WaitForSingleObject(worker_wake.0, wait_ms);
+                }
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(u64::from(wait_ms)));
+            }
+        }
+        unsafe { CoUninitialize() };
+    });
+
+    let mut msg = MSG::default();
+    unsafe {
+        while GetMessageW(&mut msg, None, 0, 0).into() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    host_state.stop_flag.store(true, Ordering::Release);
+    if !wake_event.is_invalid() {
+        unsafe {
+            let _ = SetEvent(wake_event);
+        }
+    }
+    let _ = worker.join();
+    drop(host_state);
+    if !wake_event.is_invalid() {
+        unsafe {
+            let _ = CloseHandle(wake_event);
+        }
+    }
+}
+
+impl HostAppState {
+    fn sync_all_views(&mut self, host_hwnd: HWND) {
+        let _ = self.cfg.save_default();
+        {
+            let mut g = self.shared.lock().unwrap();
+            g.cfg = self.cfg.clone();
+        }
+        self.tray.sync(&self.devices, &self.cfg, self.taskbar_dpi);
+        self.taskbar_bar.sync(&self.cfg, &self.devices);
+        self.flyout.set_data(&self.cfg, &self.devices, self.dnd_state);
+        if self.cfg.widget_enabled {
+            match &mut self.widget {
+                Some(w) => w.update(&self.cfg, &self.devices),
+                None => {
+                    self.widget = WidgetWindow::create(host_hwnd, &self.cfg, &self.devices).ok();
+                }
+            }
+        } else {
+            self.widget = None;
+        }
+    }
+
+    fn trigger_rescan(&self) {
+        if let Ok(mut g) = self.shared.lock() {
+            g.force_rescan = true;
+        }
+        if !self.wake_event.is_invalid() {
+            unsafe {
+                let _ = SetEvent(self.wake_event);
+            }
+        }
+    }
+
+    fn start_update_check(&mut self, host_hwnd: HWND, quiet: bool) {
+        if self.update_busy {
+            return;
+        }
+        self.update_busy = true;
+        if !quiet {
+            let zh = self.cfg.locale == Locale::ZhCn;
+            self.flyout.set_update_state(
+                Some(if zh { "正在检查 GitHub 更新..." } else { "Checking for updates..." }.to_string()),
+                None,
+                true,
+            );
+        }
+        let target = SendHwnd(host_hwnd);
+        std::thread::spawn(move || {
+            let target = target;
+            let result = check_for_updates(CURRENT_VERSION);
+            let boxed = Box::into_raw(Box::new(UpdateOutcome::Checked { quiet, result }));
+            unsafe {
+                let _ = PostMessageW(Some(target.0), WM_VOLT_UPDATE_RESULT, WPARAM(0), LPARAM(boxed as isize));
+            }
+        });
+    }
+
+    fn start_update_install(&mut self, host_hwnd: HWND) {
+        if self.update_busy {
+            return;
+        }
+        let Some(info) = self.latest_update.clone() else {
+            self.start_update_check(host_hwnd, false);
+            return;
+        };
+        self.update_busy = true;
+        let zh = self.cfg.locale == Locale::ZhCn;
+        self.flyout.set_update_state(
+            Some(if zh {
+                format!("正在下载并校验 v{}...", info.version)
+            } else {
+                format!("Downloading & verifying v{}...", info.version)
+            }),
+            None,
+            true,
+        );
+        let target = SendHwnd(host_hwnd);
+        std::thread::spawn(move || {
+            let target = target;
+            let res = download_and_install_update(&info);
+            let boxed = Box::into_raw(Box::new(UpdateOutcome::Installed(res)));
+            unsafe {
+                let _ = PostMessageW(Some(target.0), WM_VOLT_UPDATE_RESULT, WPARAM(0), LPARAM(boxed as isize));
+            }
+        });
+    }
+
+    fn dispatch_notifications(&mut self, events: Vec<NotificationEvent>) {
+        let zh = self.cfg.locale == Locale::ZhCn;
+        for ev in events {
+            let (title, body) = match ev.kind {
+                NotificationKind::Urgent(pct) => (
+                    if zh { "Volti 紧急低电提醒" } else { "Volti Urgent Battery" },
+                    if zh {
+                        format!("{} 仅剩 {}%，请尽快充电", ev.device_name, pct)
+                    } else {
+                        format!("{} is at {}% — charge immediately", ev.device_name, pct)
+                    },
+                ),
+                NotificationKind::Critical(pct) => (
+                    if zh { "Volti 严重低电提醒" } else { "Volti Critical Battery" },
+                    if zh {
+                        format!("{} 电量剩 {}%", ev.device_name, pct)
+                    } else {
+                        format!("{} battery critical: {}%", ev.device_name, pct)
+                    },
+                ),
+                NotificationKind::Low(pct) => (
+                    if zh { "Volti 低电量提醒" } else { "Volti Low Battery" },
+                    if zh {
+                        format!("{} 电量已降至 {}%", ev.device_name, pct)
+                    } else {
+                        format!("{} battery low: {}%", ev.device_name, pct)
+                    },
+                ),
+                NotificationKind::Full => (
+                    if zh { "Volti 充电完成" } else { "Volti Battery Full" },
+                    if zh {
+                        format!("{} 已充满电 (100%)", ev.device_name)
+                    } else {
+                        format!("{} is fully charged", ev.device_name)
+                    },
+                ),
+            };
+            self.tray.show_balloon(title, &body);
+        }
+    }
+}
+
+unsafe extern "system" fn host_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_CREATE {
+        return LRESULT(0);
+    }
+
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut HostAppState };
+    let Some(st) = (unsafe { ptr.as_mut() }) else {
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    };
+
+    if st.show_msg_id != 0 && msg == st.show_msg_id {
+        st.flyout.show_at_anchor(false, st.taskbar_bar.anchor_x_center());
+        return LRESULT(0);
+    }
+    if st.taskbar_created_msg != 0 && msg == st.taskbar_created_msg {
+        st.tray
+            .re_register_on_explorer_restart(&st.devices, &st.cfg, st.taskbar_dpi);
+        if let Ok(rebuilt_bar) = TaskbarBarWindow::create(hwnd, &st.cfg, &st.devices) {
+            st.taskbar_bar = rebuilt_bar;
+        } else {
+            st.taskbar_bar.sync(&st.cfg, &st.devices);
+        }
+        return LRESULT(0);
+    }
+
+    match msg {
+        WM_VOLT_SNAPSHOT_READY => {
+            let (devices, dnd, events) = {
+                let mut g = st.shared.lock().unwrap();
+                let evs: Vec<NotificationEvent> = g.pending_notifications.drain(..).collect();
+                (g.latest_devices.clone(), g.latest_dnd, evs)
+            };
+            st.devices = devices;
+            st.dnd_state = dnd;
+            st.tray.sync(&st.devices, &st.cfg, st.taskbar_dpi);
+            st.taskbar_bar.sync(&st.cfg, &st.devices);
+            st.flyout.set_data(&st.cfg, &st.devices, st.dnd_state);
+            if let Some(w) = &mut st.widget {
+                w.update(&st.cfg, &st.devices);
+            }
+            if !events.is_empty() {
+                st.dispatch_notifications(events);
+            }
+            if !st.initial_trim_done {
+                st.initial_trim_done = true;
+                if !st.flyout.is_visible() {
+                    unsafe {
+                        let _ = K32EmptyWorkingSet(GetCurrentProcess());
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_VOLT_UPDATE_RESULT => {
+            st.update_busy = false;
+            if lparam.0 != 0 {
+                let outcome = unsafe { Box::from_raw(lparam.0 as *mut UpdateOutcome) };
+                let zh = st.cfg.locale == Locale::ZhCn;
+                match *outcome {
+                    UpdateOutcome::Checked { quiet, result } => match result {
+                        UpdateCheckResult::UpToDate { latest, .. } => {
+                            if !quiet {
+                                let msg = if zh {
+                                    format!("当前已为最新版 (v{latest})")
+                                } else {
+                                    format!("Up to date (v{latest})")
+                                };
+                                st.flyout.set_update_state(Some(msg), None, false);
+                            } else {
+                                st.flyout.set_update_state(None, None, false);
+                            }
+                        }
+                        UpdateCheckResult::Available(info) => {
+                            let ver = info.version.clone();
+                            st.latest_update = Some(info.clone());
+                            let msg = if zh {
+                                format!("发现新版本 v{ver}，点击按钮即可升级")
+                            } else {
+                                format!("Update v{ver} ready to install")
+                            };
+                            st.flyout.set_update_state(Some(msg), Some(info), false);
+                            if quiet && st.cfg.notifications_enabled {
+                                let title = if zh { "Volti 有新版本可用" } else { "Volti Update Available" };
+                                let body = if zh {
+                                    format!("v{ver} 已发布，可在设置页一键校验并升级")
+                                } else {
+                                    format!("Version {ver} is ready in Settings")
+                                };
+                                st.tray.show_balloon(title, &body);
+                            }
+                        }
+                        UpdateCheckResult::Error(err) => {
+                            if !quiet {
+                                let msg = if zh {
+                                    format!("检查更新失败: {err}")
+                                } else {
+                                    format!("Update check failed: {err}")
+                                };
+                                st.flyout.set_update_state(Some(msg), None, false);
+                            } else {
+                                st.flyout.set_update_state(None, None, false);
+                            }
+                        }
+                    },
+                    UpdateOutcome::Installed(res) => match res {
+                        Ok(()) => {
+                            st.tray.remove();
+                            unsafe {
+                                let _ = DestroyWindow(hwnd);
+                            }
+                        }
+                        Err(err) => {
+                            let msg = if zh {
+                                format!("升级失败: {err}")
+                            } else {
+                                format!("Update failed: {err}")
+                            };
+                            st.flyout.set_update_state(Some(msg), None, false);
+                        }
+                    },
+                }
+            }
+            LRESULT(0)
+        }
+        WM_VOLT_TRAY => {
+            let ev = decode_tray_notify_msg(lparam, wparam);
+            if ev == WM_LBUTTONUP || ev == NIN_SELECT || ev == NIN_KEYSELECT {
+                // NOTIFYICON_VERSION_4 dispatches both WM_LBUTTONUP and NIN_SELECT for one click;
+                // debounce 220ms so a single click never toggles open -> immediately closed.
+                let allow = st
+                    .last_tray_left_at
+                    .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(220));
+                if allow {
+                    st.last_tray_left_at = Some(Instant::now());
+                    st.menu.hide();
+                    let mut pt = POINT::default();
+                    unsafe {
+                        let _ = GetCursorPos(&mut pt);
+                    }
+                    let anchor_x = st.taskbar_bar.anchor_x_center().or((pt.x > 0).then_some(pt.x));
+                    st.flyout.toggle_at_anchor(anchor_x);
+                }
+            } else if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
+                let allow = st
+                    .last_tray_right_at
+                    .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(220));
+                if allow {
+                    st.last_tray_right_at = Some(Instant::now());
+                    st.flyout.hide();
+                    let mut pt = POINT::default();
+                    unsafe {
+                        let _ = GetCursorPos(&mut pt);
+                    }
+                    st.menu.show_at(&st.cfg, pt);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_VOLT_BAR_CMD => {
+            match wparam.0 {
+                BCMD_TOGGLE_FLYOUT => {
+                    st.menu.hide();
+                    let ax = lparam.0 as i32;
+                    st.flyout.toggle_at_anchor((ax > 0).then_some(ax));
+                }
+                BCMD_SHOW_MENU => {
+                    st.flyout.hide();
+                    let raw = lparam.0 as usize;
+                    let pt = POINT {
+                        x: (raw & 0xFFFF) as i16 as i32,
+                        y: ((raw >> 16) & 0xFFFF) as i16 as i32,
+                    };
+                    st.menu.show_at(&st.cfg, pt);
+                }
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_VOLT_MENU_CMD => {
+            match wparam.0 {
+                MCMD_OPEN_FLYOUT => st.flyout.show_at_anchor(false, st.taskbar_bar.anchor_x_center()),
+                MCMD_OPEN_SETTINGS => st.flyout.show_at_anchor(true, st.taskbar_bar.anchor_x_center()),
+                MCMD_REFRESH => st.trigger_rescan(),
+                MCMD_TOGGLE_BAR => {
+                    st.cfg.taskbar_bar_enabled = !st.cfg.taskbar_bar_enabled;
+                    st.sync_all_views(hwnd);
+                }
+                MCMD_TOGGLE_MULTI_TRAY => {
+                    st.cfg.multi_tray_icons = !st.cfg.multi_tray_icons;
+                    st.sync_all_views(hwnd);
+                }
+                MCMD_TOGGLE_WIDGET => {
+                    st.cfg.widget_enabled = !st.cfg.widget_enabled;
+                    st.sync_all_views(hwnd);
+                }
+                MCMD_TOGGLE_AUTOSTART => {
+                    st.cfg.autostart = !st.cfg.autostart;
+                    set_autostart(st.cfg.autostart);
+                    st.sync_all_views(hwnd);
+                }
+                MCMD_CHECK_UPDATES => {
+                    st.flyout.show_at_anchor(true, st.taskbar_bar.anchor_x_center());
+                    st.start_update_check(hwnd, false);
+                }
+                MCMD_SET_BAR_STYLE => {
+                    let idx = lparam.0 as usize;
+                    if let Some(&style) = TASKBAR_BAR_STYLES.get(idx) {
+                        st.cfg.taskbar_bar_style = style;
+                        st.sync_all_views(hwnd);
+                    }
+                }
+                MCMD_SET_TRAY_STYLE => {
+                    let idx = lparam.0 as usize;
+                    if let Some(&style) = TrayIconStyle::ALL.get(idx) {
+                        st.cfg.tray_style = style;
+                        st.sync_all_views(hwnd);
+                    }
+                }
+                MCMD_SET_BACKDROP => {
+                    st.cfg.backdrop = match lparam.0 {
+                        1 => BackdropMode::Mica,
+                        2 => BackdropMode::Solid,
+                        _ => BackdropMode::Acrylic,
+                    };
+                    st.sync_all_views(hwnd);
+                }
+                MCMD_SET_THEME => {
+                    st.cfg.theme_mode = match lparam.0 {
+                        1 => ThemeMode::Dark,
+                        2 => ThemeMode::Light,
+                        _ => ThemeMode::System,
+                    };
+                    st.sync_all_views(hwnd);
+                    st.menu.refresh_theme(&st.cfg);
+                }
+                MCMD_SET_FLYOUT_MODE => {
+                    st.cfg.flyout_mode = if lparam.0 == 0 {
+                        FlyoutMode::Compact
+                    } else {
+                        FlyoutMode::Detailed
+                    };
+                    st.sync_all_views(hwnd);
+                }
+                MCMD_EXIT => {
+                    st.tray.remove();
+                    unsafe {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                }
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_VOLT_FLYOUT_EVENT => {
+            match wparam.0 {
+                FEVT_REFRESH_NOW => st.trigger_rescan(),
+                FEVT_CONFIG_CHANGED => {
+                    let prev_autostart = st.cfg.autostart;
+                    st.cfg = st.flyout.config().clone();
+                    if st.cfg.autostart != prev_autostart {
+                        set_autostart(st.cfg.autostart);
+                    }
+                    st.sync_all_views(hwnd);
+                    if !st.wake_event.is_invalid() {
+                        unsafe {
+                            let _ = SetEvent(st.wake_event);
+                        }
+                    }
+                }
+                FEVT_EXPORT_PROBE => {
+                    let mut engine = VoltEngine::new();
+                    let report = engine.generate_probe_report(&st.cfg);
+                    let dir = app_data_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    let path = dir.join("probe.txt");
+                    let ok = std::fs::write(&path, report).is_ok();
+                    let msg = if st.cfg.locale == Locale::ZhCn {
+                        if ok {
+                            format!("已导出至 {}", path.display())
+                        } else {
+                            "导出失败".to_string()
+                        }
+                    } else if ok {
+                        format!("Saved to {}", path.display())
+                    } else {
+                        "Export failed".to_string()
+                    };
+                    st.flyout.set_probe_feedback(msg);
+                }
+                FEVT_CHECK_UPDATES => st.start_update_check(hwnd, false),
+                FEVT_APPLY_UPDATE => st.start_update_install(hwnd),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_VOLT_WIDGET_CMD => {
+            match wparam.0 {
+                WCMD_OPEN_FLYOUT => {
+                    st.flyout.show_at_anchor(false, st.taskbar_bar.anchor_x_center());
+                }
+                WCMD_STYLE_CHANGED => {
+                    let idx = lparam.0 as usize;
+                    if idx < WidgetStyle::ALL.len() {
+                        st.cfg.widget_style = WidgetStyle::ALL[idx];
+                        st.sync_all_views(hwnd);
+                    }
+                }
+                WCMD_POS_CHANGED => {
+                    let raw = lparam.0 as usize;
+                    st.cfg.widget_x = (raw & 0xFFFF) as i16 as i32;
+                    st.cfg.widget_y = ((raw >> 16) & 0xFFFF) as i16 as i32;
+                    let _ = st.cfg.save_default();
+                }
+                WCMD_DISABLE_WIDGET => {
+                    st.cfg.widget_enabled = false;
+                    st.sync_all_views(hwnd);
+                }
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_DEVICECHANGE => {
+            let ev = wparam.0 as u32;
+            if ev == DBT_DEVICEARRIVAL || ev == DBT_DEVICEREMOVECOMPLETE {
+                let hdr = lparam.0 as *const DEV_BROADCAST_HDR;
+                if hdr.is_null() || unsafe { (*hdr).dbch_devicetype } == DBT_DEVTYP_DEVICEINTERFACE {
+                    unsafe {
+                        let _ = SetTimer(Some(hwnd), TIMER_DEBOUNCE_HOTPLUG, 600, None);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_POWERBROADCAST => {
+            let ev = wparam.0 as u32;
+            if ev == PBT_APMRESUMEAUTOMATIC {
+                unsafe {
+                    let _ = SetTimer(Some(hwnd), TIMER_DEBOUNCE_RESUME, 1500, None);
+                }
+            } else if ev == PBT_POWERSETTINGCHANGE && lparam.0 != 0 {
+                let pbs = unsafe { &*(lparam.0 as *const POWERBROADCAST_SETTING) };
+                if pbs.PowerSetting == GUID_CONSOLE_DISPLAY_STATE && pbs.DataLength >= 4 {
+                    let disp_state = pbs.Data[0];
+                    let off = disp_state == 0;
+                    let mut woke = false;
+                    if let Ok(mut g) = st.shared.lock() {
+                        woke = g.display_is_off && !off;
+                        g.display_is_off = off;
+                    }
+                    if woke && !st.wake_event.is_invalid() {
+                        unsafe {
+                            let _ = SetEvent(st.wake_event);
+                        }
+                    }
+                }
+            }
+            LRESULT(1)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_DEBOUNCE_HOTPLUG || wparam.0 == TIMER_DEBOUNCE_RESUME {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), wparam.0);
+                }
+                st.trigger_rescan();
+            } else if wparam.0 == TIMER_AUTO_UPDATE {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), wparam.0);
+                }
+                if st.cfg.auto_check_updates {
+                    st.start_update_check(hwnd, true);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED | WM_DPICHANGED | WM_DISPLAYCHANGE => {
+            if msg == WM_DPICHANGED {
+                st.taskbar_dpi = ((wparam.0 & 0xFFFF) as u32).max(96);
+            }
+            st.tray.sync(&st.devices, &st.cfg, st.taskbar_dpi);
+            st.taskbar_bar.sync(&st.cfg, &st.devices);
+            st.flyout.set_data(&st.cfg, &st.devices, st.dnd_state);
+            st.menu.refresh_theme(&st.cfg);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            if !st.hdev_notify.is_invalid() {
+                unsafe {
+                    let _ = UnregisterDeviceNotification(st.hdev_notify);
+                }
+            }
+            if !st.hpower_notify.is_invalid() {
+                unsafe {
+                    let _ = UnregisterPowerSettingNotification(st.hpower_notify);
+                }
+            }
+            st.tray.remove();
+            unsafe {
+                PostQuitMessage(0);
+            }
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
