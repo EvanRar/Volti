@@ -3,15 +3,15 @@
   <h1>Volti</h1>
   <p>
     <strong>Lightweight Native Wireless Peripheral Battery Monitor for Windows 11</strong><br />
-    Pure Rust + Direct2D · Mice, Keyboards, Headsets, Gamepads & Speakers · 2.4GHz, Bluetooth, NearLink & Xbox · <b>0% Idle CPU</b>, <b>~0.14 MB RAM</b>, <b>669 KB</b> EXE
+    Pure Rust + Direct2D · Mice, Keyboards, Headsets, Gamepads & Speakers · 2.4GHz, Bluetooth, NearLink & Xbox · <b>~0.01% Idle CPU</b>, <b>0.26 MB</b> Trimmed RAM (<b>1.02 MB</b> Bar Resident), <b>696.5 KB</b> EXE
   </p>
   <p>
-    <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.5" src="https://img.shields.io/badge/release-v0.2.5-8CA3BE?style=flat-square" /></a>
+    <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.6" src="https://img.shields.io/badge/release-v0.2.6-8CA3BE?style=flat-square" /></a>
     <a href="LICENSE"><img alt="License GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0-007EC6?style=flat-square" /></a>
     <img alt="Platform Windows 10/11 x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-007EC6?style=flat-square" />
-    <img alt="Binary 669 KB" src="https://img.shields.io/badge/size-669%20KB-44CC11?style=flat-square" />
-    <img alt="Idle CPU 0%" src="https://img.shields.io/badge/idle%20CPU-0%25-44CC11?style=flat-square" />
-    <img alt="Idle RAM ~0.14 MB" src="https://img.shields.io/badge/idle%20RAM-~0.14%20MB-6366F1?style=flat-square" />
+    <img alt="Binary 696.5 KB" src="https://img.shields.io/badge/size-696.5%20KB-44CC11?style=flat-square" />
+    <img alt="Idle CPU 0.01%" src="https://img.shields.io/badge/idle%20CPU-~0.01%25-44CC11?style=flat-square" />
+    <img alt="Idle RAM 0.26 MB trimmed" src="https://img.shields.io/badge/idle%20RAM-0.26%20MB-6366F1?style=flat-square" />
   </p>
   <p>
     <a href="README.md">简体中文</a> ·
@@ -64,20 +64,19 @@
 
 ---
 
-## Measured Benchmarks (`v0.2.5`)
+## Measured Benchmarks (`v0.2.6`)
 
 Measured directly from the Release build (`dist/volti.exe`, Windows 11 x64, 16 logical CPUs):
 
 | Metric | Measured Result | Notes |
 | --- | --- | --- |
-| **Standalone EXE** | **669.50 KB** (`685,568 B`) | Static `libvcruntime` + OS-native UCRT — zero `VCRUNTIME140.dll` dependency |
-| **Portable ZIP** | **351.58 KB** (`360,013 B`) | Includes `volti.exe`, `LICENSE`, and notices |
-| **Inno Setup Installer** | **2.25 MB** (`2,362,615 B`) | Auto-localized EN/ZH per-user install (`%LOCALAPPDATA%\Programs\Volti`), no UAC prompt |
-| **Cold / Warm Startup** | **85 ms / 30 ms** | Process launch to host & flyout window readiness |
-| **Post-Boot Idle Memory** | **0.05–0.14 MB** (Private WS) | `0.21–0.30 MB` total WS (`3.44 MB` Commit); lazy WinRT & DirectWrite |
-| **Post-Close Trimmed RAM** | **0.56 MB** (Private WS) | `2.16 MB` total WS; immediate DIB release & 400 ms idle working-set trim |
-| **Idle CPU Usage** | **0.0000%** (`0.0 ms` CPU time) | Zero wakeups over 10s steady idle window |
-| **Frame Paint Time** | **~2.87–3.40 ms** | Well within 60Hz (`16.67 ms`) and 120Hz (`8.33 ms`) budgets |
+| **Standalone EXE** | **696.50 KB** (`713,216 B`) | Static `libvcruntime` + OS-native UCRT — zero `VCRUNTIME140.dll` dependency (`/DEBUG:NONE`, `/OPT:ICF=10`) |
+| **Portable ZIP** | **366.52 KB** (`375,314 B`) | Includes `volti.exe`, `LICENSE`, and notices |
+| **Inno Setup Installer** | **2.26 MB** (`2,374,718 B`) | Auto-localized EN/ZH per-user install (`%LOCALAPPDATA%\Programs\Volti`), no UAC prompt |
+| **Post-Trim Private RAM** | **0.26 MB** (Private WS) | Immediate DIB release & `K32EmptyWorkingSet` trim 400 ms after flyout hide or hover repaint |
+| **Resident Bar Private RAM** | **1.02 MB** (Private WS) | `5.36 MB` total WS steady across a 10s silent window with taskbar widget enabled |
+| **Idle CPU Usage** | **~0.01%** (`15.63 ms` CPU / 10s) | Pauses active HID polling after 90s idle & throttles during fullscreen games |
+| **Frame Paint Time** | **~2.13 ms** (`2,133 µs`) | Well within 60Hz (`16.67 ms`) and 120Hz (`8.33 ms`) budgets |
 | **PE Static Imports** | **Zero CRT / Network DLLs** | `winhttp.dll` & `bcrypt.dll` loaded dynamically only during updates |
 
 ---
@@ -86,10 +85,20 @@ Measured directly from the Release build (`dist/volti.exe`, Windows 11 x64, 16 l
 
 Grab the latest release from [**GitHub Releases**](https://github.com/EvanRar/Volti/releases/latest) or [**China Mirror (Gitee Releases)**](https://gitee.com/Evanr5/Volti/releases):
 
-1. **Installer (Recommended)**: **`Volti-Setup-v0.2.5-x64.exe`**
+1. **Installer (Recommended)**: **`Volti-Setup-v0.2.6-x64.exe`**
    - Installs per-user under `%LOCALAPPDATA%\Programs\Volti` without requiring Administrator elevation; includes a Simplified Chinese / English language dialog.
    - Gracefully closes any running instance before upgrading and preserves `%APPDATA%\Volti\config.ini`.
-2. **Portable**: **`Volti-v0.2.5-x64-portable.zip`** (or standalone `volti.exe`).
+2. **Portable**: **`Volti-v0.2.6-x64-portable.zip`** (or standalone `volti.exe`).
+
+---
+
+## Usage Tips
+
+- **Taskbar Widget & Hover Card**: Hover over the taskbar bar (~0.3s) for a native Win11 Fluent Acrylic/Mica status summary card showing every device's charge state, sleep status, and estimated endurance; left-click opens the Flyout, right-click opens the 3-level Acrylic menu.
+- **Inline Rename & Custom Icons**: Open any device's Detail view to rename in-place (IME-ready, instant sync & reset to hardware name), switch among 7 vector icons, tune thresholds, or hide unused devices.
+- **Zero-Wakeup & 4K/8KHz Protection**: Supports zero-TX passive HID charging detection on supported 2.4GHz dongles (`MchoseBy20B`), pauses idle polls at `>= 90s` away, and throttles background scans to `>= 180s` during fullscreen games.
+- **Custom Protocols**: Run `volti.exe --probe` (or export from Settings) to inspect raw HID reports and extend `devices.ini` without recompiling.
+- **Co-Development Credits**: Co-developed using **Google Gemini** (`Gemini 4 Neon`, etc.) and **OpenAI GPT** (`GPT-6.2 Astra`, etc.).
 
 > **SmartScreen & Built-in Updates**:
 > - Because this community release is currently unsigned (no commercial EV certificate), Windows SmartScreen may show an unknown-publisher warning on first download. Verify the SHA-256 hash against `SHA256SUMS.txt` or build directly from source.

@@ -536,6 +536,18 @@ impl VoltEngine {
         })
     }
 
+    /// Rebuilds snapshots from `retained` using updated `cfg` preferences with zero HID I/O.
+    pub fn rebuild_snapshots(&mut self, cfg: &AppConfig) -> PollResult {
+        let now = Instant::now();
+        let devices = self.build_snapshots(cfg, now);
+        PollResult {
+            devices,
+            hid_iface_count: self.cached_ifaces.len(),
+            hotplug_rebuilt: false,
+            elapsed_ms: 0,
+        }
+    }
+
     fn build_snapshots(&mut self, cfg: &AppConfig, now: Instant) -> Vec<DeviceSnapshot> {
         let ts_secs = now.duration_since(self.start_instant).as_secs();
         let mut snapshots: Vec<DeviceSnapshot> = Vec::with_capacity(self.retained.len());
@@ -1312,5 +1324,50 @@ mod tests {
         assert_eq!(snap2[0].connection_state, ConnectionState::Stale);
         assert_eq!(snap2[1].kind, volt_model::DeviceKind::Keyboard);
         assert_eq!(snap2[1].connection_state, ConnectionState::Online);
+    }
+
+    #[test]
+    fn rebuild_snapshots_applies_custom_name_and_reset_without_polling() {
+        let mut engine = VoltEngine::new();
+        let mut cfg = AppConfig::default();
+
+        let mut raw = RawReading::new(
+            volt_model::DeviceKind::Mouse,
+            ConnectionKind::Dongle24G,
+            "vendor_hid",
+        );
+        raw.stable_id = "hid:3151:5045:vid_3151&pid_5045".to_string();
+        raw.name = "2.4G Wireless Mouse".to_string();
+        raw.battery_percent = Some(88);
+
+        engine.retained.insert(
+            raw.stable_id.clone(),
+            CachedDevice {
+                last_raw: raw,
+                group_key: "vid_3151&pid_5045".to_string(),
+                last_seen: Instant::now(),
+                is_present_now: true,
+                last_live_pct: Some(88),
+                was_asleep: false,
+                consecutive_rises: 0,
+                inferred_charging_until: None,
+            },
+        );
+
+        let prefs = cfg
+            .devices
+            .entry("hid:3151:5045:vid_3151&pid_5045".to_string())
+            .or_default();
+        prefs.custom_name = Some("我的主力鼠标".to_string());
+
+        let renamed = engine.rebuild_snapshots(&cfg);
+        assert_eq!(renamed.elapsed_ms, 0);
+        assert_eq!(renamed.devices[0].name, "我的主力鼠标");
+
+        if let Some(p) = cfg.devices.get_mut("hid:3151:5045:vid_3151&pid_5045") {
+            p.custom_name = None;
+        }
+        let reset = engine.rebuild_snapshots(&cfg);
+        assert_eq!(reset.devices[0].name, "2.4G Wireless Mouse");
     }
 }

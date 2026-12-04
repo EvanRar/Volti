@@ -30,13 +30,17 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use taskbar_bar::{BCMD_SHOW_MENU, BCMD_TOGGLE_FLYOUT, TASKBAR_BAR_STYLES, TaskbarBarWindow, WM_VOLT_BAR_CMD};
+use taskbar_bar::{
+    BCMD_HOVER_TIP_SHOW, BCMD_SHOW_MENU, BCMD_TOGGLE_FLYOUT, BCMD_TRIM_WS, TASKBAR_BAR_STYLES,
+    TaskbarBarWindow, WM_VOLT_BAR_CMD,
+};
 use tray::{TrayController, WM_VOLT_TRAY, decode_tray_notify_msg, smoke_render_tray_hicon};
 use volt_core::config::{app_data_dir, set_autostart};
 use volt_core::{
     AdaptiveScheduler, AppConfig, CURRENT_VERSION, NotificationEngine, NotificationEvent,
     NotificationKind, PassiveHidWatcher, UpdateCheckResult, UpdateInfo, VoltEngine,
     check_for_updates, cleanup_old_executable, detect_smart_dnd, download_and_install_update,
+    format_refresh_label,
 };
 use volt_model::{
     BackdropMode, DeviceSnapshot, DndState, FlyoutMode, Locale, PowerState, RefreshPolicy,
@@ -136,6 +140,7 @@ struct SharedState {
     cfg: AppConfig,
     force_rescan: bool,
     manual_refresh: bool,
+    config_dirty: bool,
     display_is_off: bool,
     user_is_idle: bool,
     latest_devices: Vec<DeviceSnapshot>,
@@ -328,6 +333,7 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
         cfg: cfg.clone(),
         force_rescan: true,
         manual_refresh: true,
+        config_dirty: false,
         display_is_off: false,
         user_is_idle: false,
         latest_devices: Vec::new(),
@@ -509,6 +515,7 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
                 cfg_snap,
                 force_rescan,
                 manual_refresh,
+                config_dirty,
                 pause_off,
                 disp_off,
                 user_is_idle,
@@ -517,8 +524,10 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
                 let mut g = worker_shared.lock().unwrap();
                 let f = g.force_rescan;
                 let m = g.manual_refresh;
+                let cd = g.config_dirty;
                 g.force_rescan = false;
                 g.manual_refresh = false;
+                g.config_dirty = false;
                 let any_chg = g
                     .latest_devices
                     .iter()
@@ -527,6 +536,7 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
                     g.cfg.clone(),
                     f,
                     m,
+                    cd,
                     g.cfg.pause_on_display_off,
                     g.display_is_off,
                     g.user_is_idle,
@@ -552,6 +562,8 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
                 Some(poll_res)
             } else if !passive_updates.is_empty() {
                 engine.apply_passive_updates(&passive_updates, &cfg_snap)
+            } else if config_dirty {
+                Some(engine.rebuild_snapshots(&cfg_snap))
             } else {
                 None
             };
@@ -647,9 +659,29 @@ impl HostAppState {
 
     fn sync_all_views(&mut self, host_hwnd: HWND) {
         let _ = self.cfg.save_default();
+        self.devices
+            .retain(|d| !self.cfg.devices.get(&d.id).is_some_and(|p| p.hidden));
+        for dev in &mut self.devices {
+            if let Some(prefs) = self.cfg.devices.get(&dev.id) {
+                if let Some(custom) = &prefs.custom_name {
+                    dev.name = custom.clone();
+                }
+                if let Some(kind) = prefs.custom_kind {
+                    dev.kind = kind;
+                }
+                dev.low_threshold = prefs.low_threshold;
+                dev.critical_threshold = prefs.critical_threshold;
+                dev.notify_on_full = prefs.notify_on_full;
+                dev.show_in_widget = prefs.show_in_widget;
+                dev.refresh_policy = prefs.refresh_policy;
+                dev.refresh_interval_label =
+                    format_refresh_label(prefs.refresh_policy, self.cfg.locale);
+            }
+        }
         {
             let mut g = self.shared.lock().unwrap();
             g.cfg = self.cfg.clone();
+            g.config_dirty = true;
         }
         self.tray.sync(&self.devices, &self.cfg, self.taskbar_dpi);
         self.taskbar_bar.sync(&self.cfg, &self.devices);
@@ -954,6 +986,7 @@ unsafe extern "system" fn host_wnd_proc(
                     .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(220));
                 if allow {
                     st.last_tray_left_at = Some(Instant::now());
+                    st.taskbar_bar.hide_hover_tip();
                     st.hide_context_menu();
                     let mut pt = POINT::default();
                     unsafe {
@@ -969,6 +1002,7 @@ unsafe extern "system" fn host_wnd_proc(
                     .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(220));
                 if allow {
                     st.last_tray_right_at = Some(Instant::now());
+                    st.taskbar_bar.hide_hover_tip();
                     st.flyout.hide();
                     let mut pt = POINT::default();
                     unsafe {
@@ -982,12 +1016,14 @@ unsafe extern "system" fn host_wnd_proc(
         WM_VOLT_BAR_CMD => {
             match wparam.0 {
                 BCMD_TOGGLE_FLYOUT => {
+                    st.taskbar_bar.hide_hover_tip();
                     st.hide_context_menu();
                     st.refresh_if_stale();
                     let ax = lparam.0 as i32;
                     st.flyout.toggle_at_anchor((ax > 0).then_some(ax));
                 }
                 BCMD_SHOW_MENU => {
+                    st.taskbar_bar.hide_hover_tip();
                     st.flyout.hide();
                     let raw = lparam.0 as usize;
                     let pt = POINT {
@@ -996,6 +1032,22 @@ unsafe extern "system" fn host_wnd_proc(
                     };
                     st.show_context_menu(hwnd, pt);
                 }
+                BCMD_HOVER_TIP_SHOW => {
+                    if !st.flyout.is_visible()
+                        && !st.menu.as_ref().is_some_and(|m| m.is_visible())
+                    {
+                        st.taskbar_bar.show_hover_tip();
+                    }
+                }
+                BCMD_TRIM_WS => {
+                    if !st.flyout.is_visible()
+                        && !st.menu.as_ref().is_some_and(|m| m.is_visible())
+                    {
+                        unsafe {
+                            let _ = K32EmptyWorkingSet(GetCurrentProcess());
+                        }
+                    }
+                }
                 _ => {}
             }
             LRESULT(0)
@@ -1003,10 +1055,14 @@ unsafe extern "system" fn host_wnd_proc(
         WM_VOLT_MENU_CMD => {
             match wparam.0 {
                 MCMD_OPEN_FLYOUT => {
+                    st.taskbar_bar.hide_hover_tip();
                     st.refresh_if_stale();
                     st.flyout.show_at_anchor(false, st.taskbar_bar.anchor_x_center());
                 }
-                MCMD_OPEN_SETTINGS => st.flyout.show_at_anchor(true, st.taskbar_bar.anchor_x_center()),
+                MCMD_OPEN_SETTINGS => {
+                    st.taskbar_bar.hide_hover_tip();
+                    st.flyout.show_at_anchor(true, st.taskbar_bar.anchor_x_center());
+                }
                 MCMD_REFRESH => st.trigger_rescan(),
                 MCMD_TOGGLE_BAR => {
                     st.cfg.taskbar_bar_enabled = !st.cfg.taskbar_bar_enabled;

@@ -3,6 +3,18 @@
 All notable changes to **Volti · 伏微** are documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.6] - 2026-12-04
+
+### 新增与优化
+- **原生 Win11 Fluent 毛玻璃悬停卡片**：将任务栏组件悬停提示重做为与主面板、右键菜单同源的 DWM Chrome 窗口（自动适配深浅主题与 Acrylic / Mica / 纯色背景、系统圆角与阴影），直观展示每台设备图标、名称、充放电/休眠/预估续航状态与电量百分比，并在悬停期间同步被动更新。
+- **悬停后工作集自动回落**：修复鼠标仅悬停任务栏组件后工作集停留在 4~6 MB 不下降的问题；每次重绘与隐藏卡片 400 ms 后自动执行 `K32EmptyWorkingSet` 释放临时渲染页面。
+- **全流程中文 Release 更新日志**：GitHub Releases 与 Gitee Releases 发布页自动从 `CHANGELOG.md` 提取并展示中文更新说明。
+- **构建与镜像上传加固**：Release 链接追加 `/DEBUG:NONE` 与 `/OPT:ICF=10`；Gitee Releases 同步脚本改用 `--http1.1` + `--tlsv1.2` + `Expect:` 清空并加入指数退避重试，避免跨境上传大包断流失败。
+- **实测基准与使用贴士更新**：重新实测单文件/安装包体积与空载驻留内存/CPU 数据，补充多语言使用贴士与 AI 协同说明。
+
+### 修复
+- **设备重命名/图标切换立即生效**：修复详情页内联重命名确认或恢复默认后主窗口用旧快照覆盖界面的问题；新增零 HID 通信的 `VoltEngine::rebuild_snapshots` 快路径，改名、换图标或恢复隐藏设备均 0 ms 同步至主面板、任务栏组件与悬停卡片且不唤醒休眠外设。
+
 ## [0.2.5] - 2026-12-04
 
 ### Added & Improved

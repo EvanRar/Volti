@@ -3,16 +3,22 @@
 //! the taskbar, hides only during true monitor-spanning fullscreen windows, and stays always hittable.
 
 use volt_core::AppConfig;
-use volt_model::{DeviceSnapshot, PointF, RectF, ThemeMode, WidgetStyle};
+use volt_model::{
+    BackdropMode, Color, ConnectionState, DeviceSnapshot, EnduranceEstimate, Locale, PointF,
+    PowerState, RectF, ThemeMode, WidgetStyle,
+};
+use volt_ui::controls::draw_device_outline_icon;
+use volt_ui::dwm::apply_window_chrome;
 use volt_ui::icons::{GlyphKind, draw_glyph};
-use volt_ui::pixel::dip_to_px;
+use volt_ui::pixel::{dip_to_px, dpi_scale};
 use volt_ui::theme::detect_taskbar_dark_mode;
 use volt_ui::typography::{HAlign, TextStyle, VAlign};
 use volt_ui::widgets::draw_widget_style;
 use volt_ui::{D2dCanvas, ThemeTokens};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow,
+    BeginPaint, EndPaint, GetMonitorInfoW, HDC, InvalidateRect, MONITOR_DEFAULTTOPRIMARY,
+    MONITORINFO, MonitorFromWindow, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
@@ -26,17 +32,22 @@ use windows::Win32::UI::WindowsAndMessaging::{
     KillTimer, LoadCursorW, MA_NOACTIVATE, PostMessageW, RegisterClassExW, SW_HIDE,
     SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetTimer, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_POPUP,
 };
 use windows::core::w;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_DOCK_SYNC: usize = 1;
+const TIMER_HOVER_TIP: usize = 2;
+const TIMER_TRIM_WS: usize = 3;
 
 pub const WM_VOLT_BAR_CMD: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 30;
 pub const BCMD_TOGGLE_FLYOUT: usize = 1;
 pub const BCMD_SHOW_MENU: usize = 2;
+pub const BCMD_HOVER_TIP_SHOW: usize = 3;
+pub const BCMD_TRIM_WS: usize = 4;
 
 pub const TASKBAR_BAR_STYLES: [WidgetStyle; 5] = [
     WidgetStyle::Inline,
@@ -53,6 +64,13 @@ pub struct TaskbarBarWindow {
 
 struct BarState {
     host_hwnd: HWND,
+    bar_hwnd: HWND,
+    tip_hwnd: HWND,
+    tip_visible: bool,
+    tip_w_px: i32,
+    tip_h_px: i32,
+    tip_dpi: f32,
+    tip_chrome_key: Option<(bool, BackdropMode)>,
     canvas: Option<D2dCanvas>,
     cfg: AppConfig,
     devices: Vec<DeviceSnapshot>,
@@ -74,8 +92,15 @@ impl TaskbarBarWindow {
         devices: &[DeviceSnapshot],
     ) -> windows::core::Result<Self> {
         ensure_class_registered();
-        let state = Box::new(BarState {
+        let mut state = Box::new(BarState {
             host_hwnd,
+            bar_hwnd: HWND::default(),
+            tip_hwnd: HWND::default(),
+            tip_visible: false,
+            tip_w_px: 0,
+            tip_h_px: 0,
+            tip_dpi: 96.0,
+            tip_chrome_key: None,
             canvas: None,
             cfg: cfg.clone(),
             devices: devices.to_vec(),
@@ -113,6 +138,7 @@ impl TaskbarBarWindow {
                 Some((&*state) as *const BarState as *const _),
             )?
         };
+        state.bar_hwnd = hwnd;
         crate::disable_window_ime(hwnd);
 
         unsafe {
@@ -131,7 +157,20 @@ impl TaskbarBarWindow {
         let changed = sig != self.state.last_render_sig;
         if self.state.update_layout_and_render(self.hwnd, changed) && changed {
             self.state.last_render_sig = sig;
+            if self.state.tip_visible {
+                self.state.render_hover_tip(self.hwnd);
+            }
         }
+    }
+
+    pub fn show_hover_tip(&mut self) {
+        if self.state.hovered && self.state.visible {
+            self.state.render_hover_tip(self.hwnd);
+        }
+    }
+
+    pub fn hide_hover_tip(&mut self) {
+        self.state.hide_tip(self.hwnd);
     }
 
     pub fn anchor_x_center(&self) -> Option<i32> {
@@ -152,9 +191,19 @@ impl TaskbarBarWindow {
 
 impl Drop for TaskbarBarWindow {
     fn drop(&mut self) {
+        if !self.state.tip_hwnd.is_invalid() {
+            unsafe {
+                let _ = SetWindowLongPtrW(self.state.tip_hwnd, GWLP_USERDATA, 0);
+                let _ = DestroyWindow(self.state.tip_hwnd);
+            }
+            self.state.tip_hwnd = HWND::default();
+            self.state.tip_visible = false;
+        }
         if !self.hwnd.is_invalid() {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_DOCK_SYNC);
+                let _ = KillTimer(Some(self.hwnd), TIMER_HOVER_TIP);
+                let _ = KillTimer(Some(self.hwnd), TIMER_TRIM_WS);
                 let _ = SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
                 let _ = DestroyWindow(self.hwnd);
             }
@@ -176,12 +225,14 @@ impl BarState {
             self.cfg.taskbar_bar_enabled as u8,
             self.cfg.taskbar_bar_style as u8,
             self.cfg.theme_mode as u8,
+            self.cfg.backdrop as u8,
             self.cfg.locale as u8,
             self.hovered as u8,
             detect_taskbar_dark_mode() as u8,
         ]);
         for d in &self.devices {
             mix(d.id.as_bytes());
+            mix(d.name.as_bytes());
             mix(&[
                 d.kind as u8,
                 d.battery.percent().unwrap_or(255),
@@ -305,8 +356,173 @@ impl BarState {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                 );
             }
+            schedule_ws_trim(hwnd);
         }
         rendered
+    }
+
+    fn hide_tip(&mut self, bar_hwnd: HWND) {
+        if !bar_hwnd.is_invalid() {
+            unsafe {
+                let _ = KillTimer(Some(bar_hwnd), TIMER_HOVER_TIP);
+            }
+        }
+        if self.tip_visible {
+            self.tip_visible = false;
+            if !self.tip_hwnd.is_invalid() {
+                unsafe {
+                    let _ = ShowWindow(self.tip_hwnd, SW_HIDE);
+                }
+            }
+            schedule_ws_trim(bar_hwnd);
+        }
+    }
+
+    fn ensure_tip_hwnd(&mut self) -> Option<HWND> {
+        if !self.tip_hwnd.is_invalid() {
+            return Some(self.tip_hwnd);
+        }
+        ensure_tip_class_registered();
+        let owner_tray = unsafe {
+            FindWindowW(w!("Shell_TrayWnd"), None)
+                .ok()
+                .filter(|h| !h.is_invalid())
+        };
+        let state_ptr: *const BarState = self;
+        let hwnd = unsafe {
+            let hinst = GetModuleHandleW(None).ok()?;
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                w!("VoltiTaskbarTipWindow"),
+                w!("Volti Taskbar Tooltip"),
+                WS_POPUP | WS_CLIPCHILDREN,
+                0,
+                0,
+                1,
+                1,
+                owner_tray,
+                None,
+                Some(hinst.into()),
+                Some(state_ptr as *const _),
+            )
+            .ok()?
+        };
+        crate::disable_window_ime(hwnd);
+        let theme = ThemeTokens::resolve(self.cfg.theme_mode, None);
+        apply_window_chrome(hwnd, theme.is_dark, self.cfg.backdrop);
+        self.tip_chrome_key = Some((theme.is_dark, self.cfg.backdrop));
+        self.tip_hwnd = hwnd;
+        Some(hwnd)
+    }
+
+    fn render_hover_tip(&mut self, bar_hwnd: HWND) {
+        if !self.hovered || !self.visible {
+            self.hide_tip(bar_hwnd);
+            return;
+        }
+        let Some(tip_hwnd) = self.ensure_tip_hwnd() else {
+            return;
+        };
+        let Some((_shell_tray, tray_rc, mon_rc)) = taskbar_and_monitor_rects() else {
+            return;
+        };
+
+        let dpi = self.last_dpi.max(96.0);
+        let theme = ThemeTokens::resolve(self.cfg.theme_mode, None);
+        let chrome_key = (theme.is_dark, self.cfg.backdrop);
+        if self.tip_chrome_key != Some(chrome_key) {
+            apply_window_chrome(tip_hwnd, theme.is_dark, self.cfg.backdrop);
+            self.tip_chrome_key = Some(chrome_key);
+        }
+
+        let dev_count = self.devices.len().min(6);
+        let w_dip = 264.0f32;
+        let header_h = 30.0f32;
+        let card_h = 42.0f32;
+        let card_gap = 5.0f32;
+        let footer_h = 20.0f32;
+        let h_dip = if dev_count == 0 {
+            header_h + 44.0 + 10.0
+        } else {
+            header_h
+                + (dev_count as f32) * card_h
+                + ((dev_count.saturating_sub(1)) as f32) * card_gap
+                + 8.0
+                + footer_h
+                + 6.0
+        };
+
+        let w_px = dip_to_px(w_dip, dpi);
+        let h_px = dip_to_px(h_dip, dpi);
+        let gap_px = dip_to_px(8.0, dpi);
+        let margin_px = dip_to_px(8.0, dpi);
+
+        let anchor_x = self.last_x + self.last_w / 2;
+        let max_x = (mon_rc.right - margin_px - w_px).max(mon_rc.left + margin_px);
+        let x_px = (anchor_x - w_px / 2).clamp(mon_rc.left + margin_px, max_x);
+        let above_y = tray_rc.top - h_px - gap_px;
+        let y_px = if above_y >= mon_rc.top + margin_px {
+            above_y
+        } else {
+            (tray_rc.bottom + gap_px).min(mon_rc.bottom - margin_px - h_px)
+        };
+
+        self.tip_w_px = w_px;
+        self.tip_h_px = h_px;
+        self.tip_dpi = dpi;
+
+        unsafe {
+            let _ = SetWindowPos(
+                tip_hwnd,
+                Some(HWND_TOPMOST),
+                x_px,
+                y_px,
+                w_px,
+                h_px,
+                SWP_NOACTIVATE,
+            );
+            if !self.tip_visible {
+                let _ = ShowWindow(tip_hwnd, SW_SHOWNOACTIVATE);
+                self.tip_visible = true;
+            }
+            let _ = InvalidateRect(Some(tip_hwnd), None, false);
+        }
+        schedule_ws_trim(bar_hwnd);
+    }
+
+    fn paint_hover_tip(&mut self, hdc: HDC) {
+        if self.tip_w_px <= 0 || self.tip_h_px <= 0 {
+            return;
+        }
+        let dpi = self.tip_dpi.max(96.0);
+        let scale = dpi_scale(dpi);
+        let w_dip = self.tip_w_px as f32 / scale;
+        let h_dip = self.tip_h_px as f32 / scale;
+        let theme = ThemeTokens::resolve(self.cfg.theme_mode, None);
+        let backdrop = self.cfg.backdrop;
+        let locale = self.cfg.locale;
+        let devices: Vec<DeviceSnapshot> = self.devices.iter().take(6).cloned().collect();
+
+        let mut canvas = match self.canvas.take() {
+            Some(c) => c,
+            None => match D2dCanvas::new() {
+                Ok(c) => c,
+                Err(_) => return,
+            },
+        };
+        let _ = canvas.render_frame(
+            Some(hdc),
+            self.tip_w_px,
+            self.tip_h_px,
+            dpi,
+            backdrop,
+            &theme,
+            |c| {
+                draw_hover_tip_surface(c, &theme, backdrop, dpi, w_dip, h_dip, &devices, locale);
+            },
+        );
+        drop(canvas);
+        schedule_ws_trim(self.bar_hwnd);
     }
 
     fn compute_dock_geometry(&self, self_hwnd: HWND) -> Option<(i32, i32, i32, i32, f32)> {
@@ -479,6 +695,328 @@ fn ensure_class_registered() {
     });
 }
 
+fn ensure_tip_class_registered() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        if let Ok(hinst) = GetModuleHandleW(None) {
+            let wc = WNDCLASSEXW {
+                cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(tip_wnd_proc),
+                hInstance: hinst.into(),
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                lpszClassName: w!("VoltiTaskbarTipWindow"),
+                ..Default::default()
+            };
+            RegisterClassExW(&wc);
+        }
+    });
+}
+
+unsafe extern "system" fn tip_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_CREATE => {
+            let cs = unsafe {
+                &*(lparam.0 as *const windows::Win32::UI::WindowsAndMessaging::CREATESTRUCTW)
+            };
+            unsafe {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+            }
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+            let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut BarState };
+            if let Some(st) = unsafe { ptr.as_mut() } {
+                st.paint_hover_tip(hdc);
+            }
+            unsafe {
+                let _ = EndPaint(hwnd, &ps);
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => LRESULT(0),
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn schedule_ws_trim(bar_hwnd: HWND) {
+    if !bar_hwnd.is_invalid() {
+        unsafe {
+            let _ = SetTimer(Some(bar_hwnd), TIMER_TRIM_WS, 400, None);
+        }
+    }
+}
+
+fn taskbar_and_monitor_rects() -> Option<(HWND, RECT, RECT)> {
+    unsafe {
+        let shell_tray = FindWindowW(w!("Shell_TrayWnd"), None).ok()?;
+        if shell_tray.is_invalid() {
+            return None;
+        }
+        let mut tray_rc = RECT::default();
+        if GetWindowRect(shell_tray, &mut tray_rc).is_err() {
+            return None;
+        }
+        let mon = MonitorFromWindow(shell_tray, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO {
+            cbSize: core::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(mon, &mut mi).as_bool() {
+            return None;
+        }
+        Some((shell_tray, tray_rc, mi.rcMonitor))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_hover_tip_surface(
+    c: &D2dCanvas,
+    theme: &ThemeTokens,
+    backdrop: BackdropMode,
+    dpi: f32,
+    w_dip: f32,
+    h_dip: f32,
+    devices: &[DeviceSnapshot],
+    locale: Locale,
+) {
+    let bounds = RectF::new(0.0, 0.0, w_dip, h_dip);
+    match backdrop {
+        BackdropMode::Acrylic => c.fill_rounded_rect(bounds, 8.0, theme.panel_tint),
+        BackdropMode::Mica => c.fill_rounded_rect(bounds, 8.0, theme.panel_tint_mica),
+        BackdropMode::Solid | BackdropMode::AlphaGrid => {}
+    }
+    c.stroke_rounded_rect(bounds.inset(0.5), 8.0, 1.0, dpi, theme.stroke_subtle);
+    let spec_col = if theme.is_dark {
+        Color::new(1.0, 1.0, 1.0, 0.12)
+    } else {
+        Color::new(1.0, 1.0, 1.0, 0.65)
+    };
+    c.draw_line_snapped(
+        PointF::new(8.0, 1.0),
+        PointF::new(w_dip - 8.0, 1.0),
+        1.0,
+        dpi,
+        spec_col,
+    );
+
+    // Compact header matching FlyoutWindow's Volti V• geometric mark
+    let sx = 12.0;
+    let sw = w_dip - 24.0;
+    c.draw_line_aa(
+        PointF::new(sx + 2.0, 12.0),
+        PointF::new(sx + 6.0, 21.0),
+        2.0,
+        theme.text_primary,
+        true,
+    );
+    c.draw_line_aa(
+        PointF::new(sx + 6.0, 21.0),
+        PointF::new(sx + 10.2, 13.5),
+        2.0,
+        theme.text_primary,
+        true,
+    );
+    c.fill_ellipse(PointF::new(sx + 12.5, 11.2), 1.8, 1.8, theme.accent);
+    c.draw_text(
+        "Volti",
+        RectF::new(sx + 19.0, 6.0, 80.0, 20.0),
+        TextStyle::DeviceName,
+        theme.text_primary,
+        HAlign::Left,
+        VAlign::Center,
+        false,
+        false,
+    );
+    let count_lbl = if locale == Locale::ZhCn {
+        format!("{} 台设备", devices.len())
+    } else if devices.len() == 1 {
+        "1 device".to_string()
+    } else {
+        format!("{} devices", devices.len())
+    };
+    c.draw_text(
+        &count_lbl,
+        RectF::new(sx + 90.0, 6.0, sw - 90.0, 20.0),
+        TextStyle::Caption,
+        theme.text_tertiary,
+        HAlign::Right,
+        VAlign::Center,
+        true,
+        false,
+    );
+
+    let mut y = 30.0;
+    if devices.is_empty() {
+        let empty_card = RectF::new(sx, y, sw, 40.0);
+        c.fill_rounded_rect(empty_card, 7.0, theme.card_bg);
+        c.stroke_rounded_rect(empty_card, 7.0, 1.0, dpi, theme.stroke_subtle);
+        let msg = if locale == Locale::ZhCn {
+            "暂未检测到无线外设"
+        } else {
+            "No wireless peripherals"
+        };
+        c.draw_text(
+            msg,
+            empty_card,
+            TextStyle::Caption,
+            theme.text_secondary,
+            HAlign::Center,
+            VAlign::Center,
+            false,
+            true,
+        );
+        return;
+    }
+
+    let card_h = 42.0;
+    for dev in devices {
+        let card = RectF::new(sx, y, sw, card_h);
+        c.fill_rounded_rect(card, 7.0, theme.card_bg);
+        c.stroke_rounded_rect(card, 7.0, 1.0, dpi, theme.stroke_subtle);
+
+        let icon_col = if dev.connection_state == ConnectionState::Offline {
+            theme.status_offline
+        } else {
+            theme.battery_vibrant_color(dev)
+        };
+        draw_device_outline_icon(
+            c,
+            RectF::new(sx + 10.0, y + (card_h - 18.0) * 0.5, 18.0, 18.0),
+            dev.kind,
+            icon_col,
+            1.45,
+        );
+
+        let name_rect = RectF::new(sx + 35.0, y + 4.5, sw - 96.0, 17.0);
+        c.draw_text(
+            &dev.name,
+            name_rect,
+            TextStyle::DeviceName,
+            theme.text_primary,
+            HAlign::Left,
+            VAlign::Center,
+            false,
+            true,
+        );
+
+        let conn_label = dev.connection.display_label(locale);
+        let (sub_text, sub_col) = match (dev.connection_state, dev.power_state) {
+            (ConnectionState::Offline, _) => (
+                if locale == Locale::ZhCn {
+                    format!("已离线 · {conn_label}")
+                } else {
+                    format!("Offline · {conn_label}")
+                },
+                theme.status_offline,
+            ),
+            (_, PowerState::Charging) => (
+                if locale == Locale::ZhCn {
+                    format!("充电中 · {conn_label}")
+                } else {
+                    format!("Charging · {conn_label}")
+                },
+                theme.status_charging,
+            ),
+            (_, PowerState::Full) => (
+                if locale == Locale::ZhCn {
+                    format!("已充满 · {conn_label}")
+                } else {
+                    format!("Full · {conn_label}")
+                },
+                theme.status_charging,
+            ),
+            (ConnectionState::Stale, _) => (
+                if locale == Locale::ZhCn {
+                    format!("休眠中 · {conn_label}")
+                } else {
+                    format!("Asleep · {conn_label}")
+                },
+                theme.text_secondary,
+            ),
+            _ => match dev.endurance {
+                EnduranceEstimate::ExactHours(_)
+                | EnduranceEstimate::Days(_)
+                | EnduranceEstimate::DayRange(_, _) => (
+                    format!("{} · {conn_label}", dev.endurance.format_text(locale)),
+                    theme.text_secondary,
+                ),
+                _ => (conn_label.to_string(), theme.text_secondary),
+            },
+        };
+        c.draw_text(
+            &sub_text,
+            RectF::new(sx + 35.0, y + 21.5, sw - 96.0, 15.0),
+            TextStyle::Caption,
+            sub_col,
+            HAlign::Left,
+            VAlign::Center,
+            false,
+            true,
+        );
+
+        let pct_text = dev.battery.format_short(true);
+        let pct_col = if dev.connection_state == ConnectionState::Offline {
+            theme.status_offline
+        } else {
+            theme.battery_vibrant_color(dev)
+        };
+        let has_bolt = dev.power_state == PowerState::Charging;
+        let pct_w = if has_bolt { 40.0 } else { 48.0 };
+        c.draw_text(
+            &pct_text,
+            RectF::new(
+                sx + sw - 10.0 - pct_w - if has_bolt { 11.0 } else { 0.0 },
+                y,
+                pct_w,
+                card_h,
+            ),
+            TextStyle::DevicePercent,
+            pct_col,
+            HAlign::Right,
+            VAlign::Center,
+            true,
+            false,
+        );
+        if has_bolt {
+            draw_glyph(
+                c,
+                RectF::new(sx + sw - 20.0, y + (card_h - 11.0) * 0.5, 11.0, 11.0),
+                GlyphKind::ChargingBolt,
+                pct_col,
+                1.35,
+            );
+        }
+
+        y += card_h + 5.0;
+    }
+
+    let hint = if locale == Locale::ZhCn {
+        "左键展开面板 · 右键设置菜单"
+    } else {
+        "Click flyout · Right-click menu"
+    };
+    c.draw_text(
+        hint,
+        RectF::new(sx, h_dip - 22.0, sw, 18.0),
+        TextStyle::Caption,
+        theme.text_tertiary,
+        HAlign::Center,
+        VAlign::Center,
+        false,
+        true,
+    );
+}
+
 unsafe extern "system" fn bar_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -502,6 +1040,36 @@ unsafe extern "system" fn bar_wnd_proc(
                 && let Some(st) = unsafe { ptr.as_mut() }
             {
                 st.update_layout_and_render(hwnd, false);
+            } else if wparam.0 == TIMER_HOVER_TIP {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_HOVER_TIP);
+                }
+                if let Some(st) = unsafe { ptr.as_ref() }
+                    && st.hovered
+                {
+                    unsafe {
+                        let _ = PostMessageW(
+                            Some(st.host_hwnd),
+                            WM_VOLT_BAR_CMD,
+                            WPARAM(BCMD_HOVER_TIP_SHOW),
+                            LPARAM(0),
+                        );
+                    }
+                }
+            } else if wparam.0 == TIMER_TRIM_WS {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_TRIM_WS);
+                }
+                if let Some(st) = unsafe { ptr.as_ref() } {
+                    unsafe {
+                        let _ = PostMessageW(
+                            Some(st.host_hwnd),
+                            WM_VOLT_BAR_CMD,
+                            WPARAM(BCMD_TRIM_WS),
+                            LPARAM(0),
+                        );
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -522,6 +1090,9 @@ unsafe extern "system" fn bar_wnd_proc(
                 if !st.hovered {
                     st.hovered = true;
                     st.update_layout_and_render(hwnd, true);
+                    unsafe {
+                        let _ = SetTimer(Some(hwnd), TIMER_HOVER_TIP, 320, None);
+                    }
                 }
             }
             LRESULT(0)
@@ -529,6 +1100,7 @@ unsafe extern "system" fn bar_wnd_proc(
         WM_MOUSELEAVE => {
             if let Some(st) = unsafe { ptr.as_mut() } {
                 st.tracking_mouse = false;
+                st.hide_tip(hwnd);
                 if st.hovered {
                     st.hovered = false;
                     st.update_layout_and_render(hwnd, true);
@@ -538,7 +1110,8 @@ unsafe extern "system" fn bar_wnd_proc(
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_LBUTTONUP => {
-            if let Some(st) = unsafe { ptr.as_ref() } {
+            if let Some(st) = unsafe { ptr.as_mut() } {
+                st.hide_tip(hwnd);
                 let anchor_x = st.last_x + st.last_w / 2;
                 unsafe {
                     let _ = PostMessageW(
@@ -552,7 +1125,8 @@ unsafe extern "system" fn bar_wnd_proc(
             LRESULT(0)
         }
         WM_RBUTTONUP => {
-            if let Some(st) = unsafe { ptr.as_ref() } {
+            if let Some(st) = unsafe { ptr.as_mut() } {
+                st.hide_tip(hwnd);
                 let mut pt = POINT::default();
                 unsafe {
                     let _ = GetCursorPos(&mut pt);

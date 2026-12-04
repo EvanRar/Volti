@@ -84,16 +84,16 @@ def render_hero(lang: str) -> str:
         else "Wireless Peripheral Battery,<br><span class='grad-text'>Native to Windows 11.</span>"
     )
     brand_label = "Volti · 伏微" if zh else "Volti"
-    ver_pill = "v0.2.5 · GPL-3.0 · Pure Rust + Direct2D"
+    ver_pill = "v0.2.6 · GPL-3.0 · Pure Rust + Direct2D"
     sub = (
         "纯 Rust + Direct2D 原生打造，面向鼠标、键盘、耳机、手柄、音箱等无线外设；全面兼容 2.4GHz、蓝牙、星闪、Xbox 协议与自定义 INI 规则。"
         if zh
         else "Built in pure Rust + Direct2D for wireless mice, keyboards, headsets, gamepads & speakers across 2.4GHz HID, Bluetooth BLE, NearLink, Xbox & custom INI rules."
     )
-    m1_v, m1_k = ("0%", "空闲 CPU 占用") if zh else ("0%", "Idle CPU")
-    m2_v, m2_k = ("0.14 MB", "后台常驻内存") if zh else ("0.14 MB", "Idle Private WS")
-    m3_v, m3_k = ("669 KB", "独立单文件") if zh else ("669 KB", "Standalone EXE")
-    m4_v, m4_k = ("30 ms", "热启动就绪") if zh else ("30 ms", "Warm Launch")
+    m1_v, m1_k = ("~0.01%", "空闲 CPU 占用") if zh else ("~0.01%", "Idle CPU")
+    m2_v, m2_k = ("0.26 MB", "回收后私有内存") if zh else ("0.26 MB", "Trimmed RAM")
+    m3_v, m3_k = ("696.5 KB", "独立单文件") if zh else ("696.5 KB", "Standalone EXE")
+    m4_v, m4_k = ("2.13 ms", "单帧绘制") if zh else ("2.13 ms", "Frame Paint")
 
     dev_chips = (
         ["鼠标 · 键盘 · 耳机 · 手柄 · 音箱", "2.4GHz · 蓝牙 · 星闪 · Xbox GIP"]

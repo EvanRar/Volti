@@ -29,7 +29,7 @@ $tmpCmd = Join-Path ([System.IO.Path]::GetTempPath()) ("volti_build_" + [System.
 
 Push-Location $RootDir
 try {
-    $env:RUSTFLAGS = "-C link-arg=/NODEFAULTLIB:vcruntime.lib -C link-arg=libvcruntime.lib -C link-arg=/OPT:REF -C link-arg=/OPT:ICF=4 -C link-arg=/NOVCFEATURE -C link-arg=/NOCOFFGRPINFO"
+    $env:RUSTFLAGS = "-C link-arg=/NODEFAULTLIB:vcruntime.lib -C link-arg=libvcruntime.lib -C link-arg=/DEBUG:NONE -C link-arg=/OPT:REF -C link-arg=/OPT:ICF=10 -C link-arg=/NOVCFEATURE -C link-arg=/NOCOFFGRPINFO"
     $cmdLines = @(
         "@echo off",
         "call `"$vcvars`" >nul 2>&1",

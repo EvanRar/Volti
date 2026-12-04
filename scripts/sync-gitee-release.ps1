@@ -25,51 +25,87 @@ function Invoke-GiteeCurl {
         [string]$Method,
         [string]$Url,
         [string]$JsonBody = "",
-        [string]$UploadFile = ""
+        [string]$UploadFile = "",
+        [int]$MaxAttempts = 4
     )
-    $respTmp = [System.IO.Path]::GetTempFileName()
-    $bodyTmp = $null
-    try {
-        $argsList = @("-sS", "-X", $Method, "-o", $respTmp, "-w", "%{http_code}")
-        if (-not [string]::IsNullOrEmpty($JsonBody)) {
-            $bodyTmp = [System.IO.Path]::GetTempFileName()
-            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-            [System.IO.File]::WriteAllBytes($bodyTmp, $utf8NoBom.GetBytes($JsonBody))
-            $argsList += @("-H", "Content-Type: application/json; charset=utf-8", "--data-binary", "@$bodyTmp")
-        } elseif (-not [string]::IsNullOrEmpty($UploadFile)) {
-            $argsList += @("-F", "access_token=$token", "-F", "file=@$UploadFile")
-        }
-        $argsList += $Url
+    $lastResult = $null
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        $respTmp = [System.IO.Path]::GetTempFileName()
+        $bodyTmp = $null
+        try {
+            $argsList = @(
+                "-sS", "--http1.1", "--tlsv1.2",
+                "--connect-timeout", "30",
+                "--max-time", "300",
+                "-X", $Method,
+                "-o", $respTmp,
+                "-w", "%{http_code}"
+            )
+            if (-not [string]::IsNullOrEmpty($JsonBody)) {
+                $bodyTmp = [System.IO.Path]::GetTempFileName()
+                $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+                [System.IO.File]::WriteAllBytes($bodyTmp, $utf8NoBom.GetBytes($JsonBody))
+                $argsList += @("-H", "Content-Type: application/json; charset=utf-8", "--data-binary", "@$bodyTmp")
+            } elseif (-not [string]::IsNullOrEmpty($UploadFile)) {
+                $argsList += @("-H", "Expect:", "-F", "access_token=$token", "-F", "file=@$UploadFile")
+            }
+            $argsList += $Url
 
-        $httpCode = (& curl.exe @argsList 2>&1) | Out-String
-        $curlExit = $LASTEXITCODE
-        $respText = ""
-        if (Test-Path $respTmp) {
-            $respText = [System.IO.File]::ReadAllText($respTmp, [System.Text.Encoding]::UTF8)
+            $httpCode = (& curl.exe @argsList 2>&1) | Out-String
+            $curlExit = $LASTEXITCODE
+            $respText = ""
+            if (Test-Path $respTmp) {
+                $respText = [System.IO.File]::ReadAllText($respTmp, [System.Text.Encoding]::UTF8)
+            }
+            $status = $httpCode.Trim()
+            $lastResult = [PSCustomObject]@{
+                ExitCode = $curlExit
+                Status   = $status
+                Body     = (Sanitize-Message $respText)
+            }
+
+            $isTransient = ($curlExit -ne 0) -or ($status -eq "429") -or ($status -match "^5\d\d$") -or (-not ($status -match "^[1-4]\d\d$"))
+            if (-not $isTransient -or $attempt -ge $MaxAttempts) {
+                return $lastResult
+            }
+
+            $delaySecs = [int](3 * [Math]::Pow(2, $attempt - 1))
+            Write-Warning ("Gitee API transient failure (attempt {0}/{1}, exit={2}, status={3}); retrying in {4}s..." -f $attempt, $MaxAttempts, $curlExit, (Sanitize-Message $status), $delaySecs)
+            Start-Sleep -Seconds $delaySecs
+        } finally {
+            if ($bodyTmp -and (Test-Path $bodyTmp)) { Remove-Item $bodyTmp -Force -ErrorAction SilentlyContinue }
+            if (Test-Path $respTmp) { Remove-Item $respTmp -Force -ErrorAction SilentlyContinue }
         }
-        return [PSCustomObject]@{
-            ExitCode = $curlExit
-            Status   = $httpCode.Trim()
-            Body     = (Sanitize-Message $respText)
+    }
+    return $lastResult
+}
+
+function Invoke-GiteeGitPush {
+    param(
+        [string]$RemoteUrl,
+        [string]$RefSpec,
+        [int]$MaxAttempts = 3
+    )
+    $lastOut = ""
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        $lastOut = (& git -c credential.helper= -c core.askPass= push --force $RemoteUrl $RefSpec 2>&1) | Out-String
+        if ($LASTEXITCODE -eq 0) {
+            return
         }
-    } finally {
-        if ($bodyTmp -and (Test-Path $bodyTmp)) { Remove-Item $bodyTmp -Force -ErrorAction SilentlyContinue }
-        if (Test-Path $respTmp) { Remove-Item $respTmp -Force -ErrorAction SilentlyContinue }
+        if ($attempt -ge $MaxAttempts) {
+            throw "git push $RefSpec to Gitee failed: $(Sanitize-Message $lastOut)"
+        }
+        $delaySecs = [int](3 * [Math]::Pow(2, $attempt - 1))
+        Write-Warning ("Gitee git push transient failure for $RefSpec (attempt {0}/{1}); retrying in {2}s..." -f $attempt, $MaxAttempts, $delaySecs)
+        Start-Sleep -Seconds $delaySecs
     }
 }
 
 Write-Host "Mirroring branch 'main' and tag '$Tag' to Gitee ($Owner/$Repo)..."
 $remoteUrl = "https://Evanr5:${token}@gitee.com/${Owner}/${Repo}.git"
 
-$pushBranchOut = (& git -c credential.helper= -c core.askPass= push --force $remoteUrl HEAD:main 2>&1) | Out-String
-if ($LASTEXITCODE -ne 0) {
-    throw "git push main to Gitee failed: $(Sanitize-Message $pushBranchOut)"
-}
-
-$pushTagOut = (& git -c credential.helper= -c core.askPass= push --force $remoteUrl "refs/tags/${Tag}" 2>&1) | Out-String
-if ($LASTEXITCODE -ne 0) {
-    throw "git push tag $Tag to Gitee failed: $(Sanitize-Message $pushTagOut)"
-}
+Invoke-GiteeGitPush -RemoteUrl $remoteUrl -RefSpec "HEAD:main"
+Invoke-GiteeGitPush -RemoteUrl $remoteUrl -RefSpec "refs/tags/${Tag}"
 
 $baseApi = "https://gitee.com/api/v5/repos/$Owner/$Repo"
 $encodedTag = [System.Uri]::EscapeDataString($Tag)
@@ -87,16 +123,27 @@ if ($existing.ExitCode -eq 0 -and $existing.Status -eq "200") {
     }
 }
 
+$verNum = $Tag.TrimStart('v')
+$changelogSection = ""
+$changelogPath = Join-Path (Split-Path -Parent $PSScriptRoot) "CHANGELOG.md"
+if (Test-Path $changelogPath) {
+    $clRaw = Get-Content $changelogPath -Raw -Encoding UTF8
+    $escapedVer = [regex]::Escape($verNum)
+    if ($clRaw -match "(?ms)^## \[$escapedVer\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)") {
+        $changelogSection = "`n### 更新内容`n" + $Matches[1].Trim() + "`n"
+    }
+}
+
 $releaseNotes = @"
 ## Volti · 伏微 $Tag (Windows 10/11 x64)
 
 - **在线产品官网 / Website**: https://evanrar.github.io/Volti/
 - **GitHub Releases**: https://github.com/EvanRar/Volti/releases/tag/$Tag
-
+$changelogSection
 ### 发行文件说明 / Artifacts
 - ``Volti-Setup-$Tag-x64.exe`` — 简体中文 / English 双语安装版（Per-User 免 UAC 权限，推荐）
 - ``Volti-$Tag-x64-portable.zip`` — 绿色便携压缩包
-- ``volti.exe`` — 单文件便携主程序（669 KB 级，内置 Gitee / GitHub 双源自动更新与 SHA-256 校验）
+- ``volti.exe`` — 单文件便携主程序（内置 Gitee / GitHub 双源自动更新与 SHA-256 校验）
 - ``SHA256SUMS.txt`` — 构建文件 SHA-256 校验清单
 "@
 
