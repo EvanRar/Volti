@@ -94,7 +94,6 @@ const ID_DEV_ICON_BASE: u32 = 230;
 const ID_DEV_ICON_RESET: u32 = 240;
 const ID_DEV_HIDE: u32 = 241;
 
-const ID_SET_MODE_BASE: u32 = 300;
 const ID_SET_TRAY_BASE: u32 = 310;
 const ID_SET_THEME_BASE: u32 = 320;
 const ID_SET_BACKDROP_BASE: u32 = 330;
@@ -107,12 +106,12 @@ const ID_SET_NOTIFY_TOGGLE: u32 = 345;
 const ID_SET_AUTOSTART_TOGGLE: u32 = 346;
 const ID_SET_EXPORT_PROBE: u32 = 347;
 const ID_SET_BAR_TOGGLE: u32 = 348;
-const ID_SET_BAR_STYLE_CYCLE: u32 = 349;
 const ID_SET_MULTI_TRAY_TOGGLE: u32 = 350;
 const ID_SET_AUTO_UPDATE_TOGGLE: u32 = 351;
 const ID_SET_TRAY_SCALE_BASE: u32 = 360;
 const ID_SET_UNHIDE_ALL: u32 = 370;
 const ID_SET_CHECK_UPDATE: u32 = 371;
+const ID_SET_BAR_STYLE_BASE: u32 = 380;
 
 const DEVICE_KIND_ORDER: &[DeviceKind] = &[
     DeviceKind::Mouse,
@@ -628,20 +627,20 @@ impl FlyoutState {
         match self.view {
             FlyoutView::Settings => {
                 let has_hidden = self.cfg.devices.values().any(|p| p.hidden);
-                let mut h = 518.0;
+                let mut h = 614.0;
                 if has_hidden {
-                    h += 34.0;
+                    h += 28.0;
                 }
                 if self.probe_feedback.is_some() {
-                    h += 22.0;
+                    h += 20.0;
                 }
                 h
             }
             FlyoutView::DeviceDetail(_) => {
                 if self.editing_name {
-                    462.0
+                    488.0
                 } else {
-                    426.0
+                    452.0
                 }
             }
             FlyoutView::Overview => {
@@ -1086,17 +1085,14 @@ impl FlyoutState {
         }
 
         // Settings page controls
-        if (ID_SET_MODE_BASE..ID_SET_MODE_BASE + 2).contains(&id) {
-            self.cfg.flyout_mode = if id == ID_SET_MODE_BASE {
-                FlyoutMode::Compact
-            } else {
-                FlyoutMode::Detailed
-            };
-            self.reposition_and_resize(hwnd);
-            self.notify_config_changed(hwnd);
-        } else if (ID_SET_TRAY_BASE..ID_SET_TRAY_BASE + 4).contains(&id) {
+        if (ID_SET_TRAY_BASE..ID_SET_TRAY_BASE + 4).contains(&id) {
             if let Some(&style) = TrayIconStyle::ALL.get((id - ID_SET_TRAY_BASE) as usize) {
                 self.cfg.tray_style = style;
+                self.notify_config_changed(hwnd);
+            }
+        } else if (ID_SET_BAR_STYLE_BASE..ID_SET_BAR_STYLE_BASE + 5).contains(&id) {
+            if let Some(&style) = TASKBAR_BAR_STYLES.get((id - ID_SET_BAR_STYLE_BASE) as usize) {
+                self.cfg.taskbar_bar_style = style;
                 self.notify_config_changed(hwnd);
             }
         } else if (ID_SET_TRAY_SCALE_BASE..ID_SET_TRAY_SCALE_BASE + 3).contains(&id) {
@@ -1123,13 +1119,6 @@ impl FlyoutState {
             self.notify_config_changed(hwnd);
         } else if id == ID_SET_BAR_TOGGLE {
             self.cfg.taskbar_bar_enabled = !self.cfg.taskbar_bar_enabled;
-            self.notify_config_changed(hwnd);
-        } else if id == ID_SET_BAR_STYLE_CYCLE {
-            let cur = TASKBAR_BAR_STYLES
-                .iter()
-                .position(|&s| s == self.cfg.taskbar_bar_style)
-                .unwrap_or(0);
-            self.cfg.taskbar_bar_style = TASKBAR_BAR_STYLES[(cur + 1) % TASKBAR_BAR_STYLES.len()];
             self.notify_config_changed(hwnd);
         } else if id == ID_SET_WIDGET_TOGGLE {
             self.cfg.widget_enabled = !self.cfg.widget_enabled;
@@ -1303,8 +1292,8 @@ fn draw_device_detail_body(
     let sx = ix + pad;
     let sw = iw - pad * 2.0;
 
-    // Card 1: Device Name + Protocol + Borderless Inline Rename
-    let card1_h = if editing_name { 104.0 } else { 68.0 };
+    // Card 1: Device Name + Protocol + Borderless Inline Rename + Estimated Endurance Strip
+    let card1_h = if editing_name { 130.0 } else { 94.0 };
     let card1 = RectF::new(ix, y, iw, card1_h);
     c.fill_rounded_rect(card1, 8.0, theme.card_bg);
     c.stroke_rounded_rect(card1, 8.0, 1.0, dpi, theme.stroke_subtle);
@@ -1476,6 +1465,47 @@ fn draw_device_detail_body(
             interaction.state_for(HitId(ID_DEV_RENAME_CANCEL), true, false),
         );
     }
+    let end_div_y = if editing_name { y + 98.0 } else { y + 64.0 };
+    c.draw_line_snapped(
+        PointF::new(sx, end_div_y),
+        PointF::new(sx + sw, end_div_y),
+        1.0,
+        dpi,
+        theme.divider,
+    );
+    let end_y = end_div_y + 3.0;
+    c.draw_text(
+        if zh { "预估续航" } else { "Est. Endurance" },
+        RectF::new(sx, end_y, 108.0, 22.0),
+        TextStyle::Caption,
+        theme.text_secondary,
+        HAlign::Left,
+        VAlign::Center,
+        false,
+        true,
+    );
+    let end_col = if dev.power_state == volt_model::PowerState::Charging {
+        theme.battery_accent_color(dev)
+    } else if matches!(
+        dev.endurance,
+        volt_model::EnduranceEstimate::ExactHours(_)
+            | volt_model::EnduranceEstimate::Days(_)
+            | volt_model::EnduranceEstimate::DayRange(_, _)
+    ) {
+        theme.text_primary
+    } else {
+        theme.text_secondary
+    };
+    c.draw_text(
+        &dev.endurance.format_text(cfg.locale),
+        RectF::new(sx + 112.0, end_y, sw - 112.0, 22.0),
+        TextStyle::Caption,
+        end_col,
+        HAlign::Right,
+        VAlign::Center,
+        false,
+        true,
+    );
     y += card1_h + 10.0;
 
     // Card 2: Custom Device Icon Picker (7 icons + reset default)
@@ -1703,18 +1733,22 @@ fn draw_settings_body(
     update_checking: bool,
 ) {
     let zh = cfg.locale == Locale::ZhCn;
+    let pad = 10.0;
+    let sx = ix + pad;
+    let sw = iw - pad * 2.0;
 
     let draw_seg_row = |c: &D2dCanvas,
                         inter: &mut InteractionState,
-                        y: f32,
+                        ry: f32,
                         label: &str,
                         opts: &[&str],
                         sel: usize,
                         base_id: u32,
+                        seg_w: f32,
                         accent: bool| {
         c.draw_text(
             label,
-            RectF::new(ix, y, 108.0, 26.0),
+            RectF::new(sx, ry, (sw - seg_w - 6.0).max(60.0), 26.0),
             TextStyle::SettingLabel,
             theme.text_primary,
             HAlign::Left,
@@ -1727,7 +1761,7 @@ fn draw_settings_body(
             inter,
             theme,
             dpi,
-            RectF::new(ix + iw - 216.0, y, 216.0, 26.0),
+            RectF::new(sx + sw - seg_w, ry, seg_w, 26.0),
             opts,
             sel,
             base_id,
@@ -1736,53 +1770,52 @@ fn draw_settings_body(
         );
     };
 
-    draw_seg_row(
-        c,
-        interaction,
-        y,
-        if zh { "面板视图" } else { "Flyout Mode" },
-        if zh { &["简约", "专业"] } else { &["Compact", "Pro"] },
-        if cfg.flyout_mode == FlyoutMode::Compact { 0 } else { 1 },
-        ID_SET_MODE_BASE,
+    let draw_toggle_row = |c: &D2dCanvas,
+                           inter: &mut InteractionState,
+                           ry: f32,
+                           tid: u32,
+                           label: &str,
+                           checked: bool| {
+        c.draw_text(
+            label,
+            RectF::new(sx, ry, sw - 50.0, 24.0),
+            TextStyle::SettingLabel,
+            theme.text_primary,
+            HAlign::Left,
+            VAlign::Center,
+            false,
+            true,
+        );
+        let sw_r = RectF::new(sx + sw - 40.0, ry + 2.0, 40.0, 20.0);
+        inter.push(HitId(tid), NodeKind::Toggle, sw_r, true, true);
+        draw_toggle_switch(
+            c,
+            theme,
+            dpi,
+            sw_r,
+            checked,
+            inter.state_for(HitId(tid), true, false),
+        );
+    };
+
+    // Card 1: Appearance & Theme (116 DIP)
+    let card1 = RectF::new(ix, y, iw, 116.0);
+    c.fill_rounded_rect(card1, 8.0, theme.card_bg);
+    c.stroke_rounded_rect(card1, 8.0, 1.0, dpi, theme.stroke_subtle);
+    c.draw_text(
+        if zh { "外观与主题" } else { "APPEARANCE" },
+        RectF::new(sx, y + 6.0, sw, 16.0),
+        TextStyle::Caption,
+        theme.text_tertiary,
+        HAlign::Left,
+        VAlign::Center,
+        false,
         true,
     );
-    y += 31.0;
-
     draw_seg_row(
         c,
         interaction,
-        y,
-        if zh { "托盘图标" } else { "Tray Icon" },
-        if zh { &["默认", "环形", "剪影", "数字"] } else { &["Brand", "Ring", "Fill", "Num"] },
-        TrayIconStyle::ALL
-            .iter()
-            .position(|&s| s == cfg.tray_style)
-            .unwrap_or(0),
-        ID_SET_TRAY_BASE,
-        true,
-    );
-    y += 31.0;
-
-    draw_seg_row(
-        c,
-        interaction,
-        y,
-        if zh { "托盘大小" } else { "Tray Size" },
-        if zh { &["标准 100%", "大 125%", "极大 150%"] } else { &["100%", "125%", "150%"] },
-        match normalize_tray_scale(cfg.tray_icon_scale) {
-            100 => 0,
-            125 => 1,
-            _ => 2,
-        },
-        ID_SET_TRAY_SCALE_BASE,
-        true,
-    );
-    y += 31.0;
-
-    draw_seg_row(
-        c,
-        interaction,
-        y,
+        y + 26.0,
         if zh { "界面主题" } else { "Theme" },
         if zh { &["系统", "浅色", "深色"] } else { &["System", "Light", "Dark"] },
         match cfg.theme_mode {
@@ -1791,14 +1824,13 @@ fn draw_settings_body(
             _ => 0,
         },
         ID_SET_THEME_BASE,
+        204.0,
         false,
     );
-    y += 31.0;
-
     draw_seg_row(
         c,
         interaction,
-        y,
+        y + 56.0,
         if zh { "窗口材质" } else { "Backdrop" },
         &["Acrylic", "Mica", if zh { "纯色" } else { "Solid" }],
         match cfg.backdrop {
@@ -1807,50 +1839,101 @@ fn draw_settings_body(
             BackdropMode::Solid | BackdropMode::AlphaGrid => 2,
         },
         ID_SET_BACKDROP_BASE,
+        204.0,
         false,
     );
-    y += 33.0;
+    draw_toggle_row(
+        c,
+        interaction,
+        y + 86.0,
+        ID_SET_ANIM_TOGGLE,
+        if zh { "界面微动画 (关闭更省电)" } else { "UI Micro-Animations" },
+        cfg.animations_enabled,
+    );
+    y += 116.0 + 8.0;
 
-    c.draw_line_snapped(PointF::new(ix, y), PointF::new(ix + iw, y), 1.0, dpi, theme.divider);
-    y += 9.0;
-
-    // Taskbar inline bar row: label + style cycle button + toggle switch
+    // Card 2: Taskbar & Tray (200 DIP)
+    let card2 = RectF::new(ix, y, iw, 200.0);
+    c.fill_rounded_rect(card2, 8.0, theme.card_bg);
+    c.stroke_rounded_rect(card2, 8.0, 1.0, dpi, theme.stroke_subtle);
     c.draw_text(
-        if zh { "任务栏小组件" } else { "Taskbar Bar" },
-        RectF::new(ix, y, 92.0, 24.0),
-        TextStyle::SettingLabel,
-        theme.text_primary,
+        if zh { "任务栏与托盘" } else { "TASKBAR & TRAY" },
+        RectF::new(sx, y + 6.0, sw, 16.0),
+        TextStyle::Caption,
+        theme.text_tertiary,
         HAlign::Left,
         VAlign::Center,
         false,
         true,
     );
-    let bar_cyc_r = RectF::new(ix + iw - 196.0, y, 144.0, 24.0);
-    interaction.push(HitId(ID_SET_BAR_STYLE_CYCLE), NodeKind::Button, bar_cyc_r, true, true);
-    draw_button(
+    draw_toggle_row(
         c,
-        theme,
-        dpi,
-        bar_cyc_r,
-        cfg.taskbar_bar_style.name(cfg.locale),
-        interaction.state_for(HitId(ID_SET_BAR_STYLE_CYCLE), true, false),
+        interaction,
+        y + 26.0,
+        ID_SET_BAR_TOGGLE,
+        if zh { "启用任务栏小组件" } else { "Show Taskbar Bar" },
+        cfg.taskbar_bar_enabled,
     );
-    let sw_bar = RectF::new(ix + iw - 40.0, y + 2.0, 40.0, 20.0);
-    interaction.push(HitId(ID_SET_BAR_TOGGLE), NodeKind::Toggle, sw_bar, true, true);
-    draw_toggle_switch_animated(
+    let bar_idx = TASKBAR_BAR_STYLES
+        .iter()
+        .position(|&s| s == cfg.taskbar_bar_style)
+        .unwrap_or(0);
+    draw_seg_row(
         c,
-        theme,
-        dpi,
-        sw_bar,
-        if cfg.taskbar_bar_enabled { 1.0 } else { 0.0 },
-        interaction.state_for(HitId(ID_SET_BAR_TOGGLE), true, false),
+        interaction,
+        y + 53.0,
+        if zh { "组件样式" } else { "Bar Style" },
+        if zh {
+            &["内联", "填充", "环形", "阵列", "纯数字"]
+        } else {
+            &["Inline", "Fill", "Ring", "Array", "Num"]
+        },
+        bar_idx,
+        ID_SET_BAR_STYLE_BASE,
+        228.0,
+        true,
     );
-    y += 30.0;
-
-    // Floating desktop widget row: label + style cycle button + toggle switch
+    draw_seg_row(
+        c,
+        interaction,
+        y + 83.0,
+        if zh { "托盘图标" } else { "Tray Icon" },
+        if zh { &["默认", "环形", "剪影", "数字"] } else { &["Brand", "Ring", "Fill", "Num"] },
+        TrayIconStyle::ALL
+            .iter()
+            .position(|&s| s == cfg.tray_style)
+            .unwrap_or(0),
+        ID_SET_TRAY_BASE,
+        204.0,
+        true,
+    );
+    draw_seg_row(
+        c,
+        interaction,
+        y + 113.0,
+        if zh { "托盘大小" } else { "Tray Size" },
+        &["100%", "125%", "150%"],
+        match normalize_tray_scale(cfg.tray_icon_scale) {
+            100 => 0,
+            125 => 1,
+            _ => 2,
+        },
+        ID_SET_TRAY_SCALE_BASE,
+        204.0,
+        true,
+    );
+    draw_toggle_row(
+        c,
+        interaction,
+        y + 143.0,
+        ID_SET_MULTI_TRAY_TOGGLE,
+        if zh { "托盘多设备独立图标" } else { "Multi-Device Tray Icons" },
+        cfg.multi_tray_icons,
+    );
+    let wy = y + 170.0;
     c.draw_text(
         if zh { "桌面浮窗" } else { "Widget" },
-        RectF::new(ix, y, 86.0, 24.0),
+        RectF::new(sx, wy, 80.0, 24.0),
         TextStyle::SettingLabel,
         theme.text_primary,
         HAlign::Left,
@@ -1858,7 +1941,7 @@ fn draw_settings_body(
         false,
         true,
     );
-    let cyc_r = RectF::new(ix + iw - 196.0, y, 144.0, 24.0);
+    let cyc_r = RectF::new(sx + sw - 190.0, wy, 140.0, 24.0);
     interaction.push(HitId(ID_SET_WIDGET_STYLE_CYCLE), NodeKind::Button, cyc_r, true, true);
     draw_button(
         c,
@@ -1868,7 +1951,7 @@ fn draw_settings_body(
         cfg.widget_style.name(cfg.locale),
         interaction.state_for(HitId(ID_SET_WIDGET_STYLE_CYCLE), true, false),
     );
-    let sw_w = RectF::new(ix + iw - 40.0, y + 2.0, 40.0, 20.0);
+    let sw_w = RectF::new(sx + sw - 40.0, wy + 2.0, 40.0, 20.0);
     interaction.push(HitId(ID_SET_WIDGET_TOGGLE), NodeKind::Toggle, sw_w, true, true);
     draw_toggle_switch_animated(
         c,
@@ -1878,18 +1961,27 @@ fn draw_settings_body(
         if cfg.widget_enabled { 1.0 } else { 0.0 },
         interaction.state_for(HitId(ID_SET_WIDGET_TOGGLE), true, false),
     );
-    y += 30.0;
+    y += 200.0 + 8.0;
 
-    let toggles = [
+    // Card 3: Notifications & General (160 DIP)
+    let card3 = RectF::new(ix, y, iw, 160.0);
+    c.fill_rounded_rect(card3, 8.0, theme.card_bg);
+    c.stroke_rounded_rect(card3, 8.0, 1.0, dpi, theme.stroke_subtle);
+    c.draw_text(
+        if zh { "通知与常规" } else { "GENERAL" },
+        RectF::new(sx, y + 6.0, sw, 16.0),
+        TextStyle::Caption,
+        theme.text_tertiary,
+        HAlign::Left,
+        VAlign::Center,
+        false,
+        true,
+    );
+    let general_toggles = [
         (
-            ID_SET_MULTI_TRAY_TOGGLE,
-            if zh { "托盘多设备独立图标" } else { "Multi-Device Tray Icons" },
-            cfg.multi_tray_icons,
-        ),
-        (
-            ID_SET_ANIM_TOGGLE,
-            if zh { "界面微动画 (关闭更省电)" } else { "UI Micro-Animations" },
-            cfg.animations_enabled,
+            ID_SET_NOTIFY_TOGGLE,
+            if zh { "低电与满电通知" } else { "Battery Notifications" },
+            cfg.notifications_enabled,
         ),
         (
             ID_SET_DND_TOGGLE,
@@ -1902,50 +1994,26 @@ fn draw_settings_body(
             cfg.pause_on_display_off,
         ),
         (
-            ID_SET_NOTIFY_TOGGLE,
-            if zh { "低电与满电通知" } else { "Battery Notifications" },
-            cfg.notifications_enabled,
+            ID_SET_AUTOSTART_TOGGLE,
+            if zh { "开机静默自启" } else { "Launch Silently at Startup" },
+            cfg.autostart,
         ),
         (
             ID_SET_AUTO_UPDATE_TOGGLE,
             if zh { "自动检查更新" } else { "Auto-Check Updates" },
             cfg.auto_check_updates,
         ),
-        (
-            ID_SET_AUTOSTART_TOGGLE,
-            if zh { "开机静默自启" } else { "Launch Silently at Startup" },
-            cfg.autostart,
-        ),
     ];
-
-    for (tid, label, checked) in toggles {
-        c.draw_text(
-            label,
-            RectF::new(ix, y, iw - 54.0, 24.0),
-            TextStyle::SettingLabel,
-            theme.text_primary,
-            HAlign::Left,
-            VAlign::Center,
-            false,
-            true,
-        );
-        let sw = RectF::new(ix + iw - 40.0, y + 2.0, 40.0, 20.0);
-        interaction.push(HitId(tid), NodeKind::Toggle, sw, true, true);
-        draw_toggle_switch(
-            c,
-            theme,
-            dpi,
-            sw,
-            checked,
-            interaction.state_for(HitId(tid), true, false),
-        );
-        y += 27.0;
+    let mut ty = y + 26.0;
+    for (tid, label, checked) in general_toggles {
+        draw_toggle_row(c, interaction, ty, tid, label, checked);
+        ty += 26.0;
     }
+    y += 160.0 + 8.0;
 
     let hidden_count = cfg.devices.values().filter(|p| p.hidden).count();
     if hidden_count > 0 {
-        y += 4.0;
-        let unhide_r = RectF::new(ix, y, iw, 26.0);
+        let unhide_r = RectF::new(ix, y, iw, 24.0);
         interaction.push(HitId(ID_SET_UNHIDE_ALL), NodeKind::Button, unhide_r, true, true);
         let unhide_lbl = if zh {
             format!("恢复已隐藏设备 ({hidden_count})")
@@ -1960,11 +2028,10 @@ fn draw_settings_body(
             &unhide_lbl,
             interaction.state_for(HitId(ID_SET_UNHIDE_ALL), true, false),
         );
-        y += 30.0;
+        y += 28.0;
     }
 
-    y += 3.0;
-    let probe_r = RectF::new(ix, y, iw, 26.0);
+    let probe_r = RectF::new(ix, y, iw, 24.0);
     interaction.push(HitId(ID_SET_EXPORT_PROBE), NodeKind::Button, probe_r, true, true);
     draw_button(
         c,
@@ -1974,15 +2041,12 @@ fn draw_settings_body(
         if zh { "导出硬件诊断报告 (probe.txt)" } else { "Export Hardware Probe Report" },
         interaction.state_for(HitId(ID_SET_EXPORT_PROBE), true, false),
     );
-    y += 31.0;
-
-    c.draw_line_snapped(PointF::new(ix, y), PointF::new(ix + iw, y), 1.0, dpi, theme.divider);
-    y += 8.0;
+    y += 30.0;
 
     let ver_label = format!("Volti v{CURRENT_VERSION}");
     c.draw_text(
         &ver_label,
-        RectF::new(ix, y, iw - 156.0, 26.0),
+        RectF::new(ix, y, iw - 154.0, 24.0),
         TextStyle::Caption,
         theme.text_secondary,
         HAlign::Left,
@@ -1990,7 +2054,7 @@ fn draw_settings_body(
         false,
         true,
     );
-    let upd_btn_r = RectF::new(ix + iw - 148.0, y, 148.0, 26.0);
+    let upd_btn_r = RectF::new(ix + iw - 148.0, y, 148.0, 24.0);
     interaction.push(
         HitId(ID_SET_CHECK_UPDATE),
         NodeKind::Button,
@@ -2023,7 +2087,7 @@ fn draw_settings_body(
     if let Some(msg) = probe_feedback {
         c.draw_text(
             msg,
-            RectF::new(ix, y + 29.0, iw, 18.0),
+            RectF::new(ix, y + 26.0, iw, 18.0),
             TextStyle::Caption,
             theme.accent,
             HAlign::Center,

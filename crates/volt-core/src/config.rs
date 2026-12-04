@@ -23,6 +23,7 @@ pub struct DevicePrefs {
     pub custom_name: Option<String>,
     pub custom_kind: Option<DeviceKind>,
     pub hidden: bool,
+    pub drain_rate_hundredths: Option<u32>,
 }
 
 impl Default for DevicePrefs {
@@ -36,6 +37,7 @@ impl Default for DevicePrefs {
             custom_name: None,
             custom_kind: None,
             hidden: false,
+            drain_rate_hundredths: None,
         }
     }
 }
@@ -283,6 +285,11 @@ impl AppConfig {
                 if p.hidden {
                     out.push_str("hidden=true\r\n");
                 }
+                if let Some(rate) = p.drain_rate_hundredths
+                    && (15..=5000).contains(&rate)
+                {
+                    out.push_str(&format!("drain_rate={rate}\r\n"));
+                }
             }
         }
         out
@@ -338,6 +345,13 @@ impl AppConfig {
                     "name" if !val.is_empty() => entry.custom_name = Some(val.to_string()),
                     "kind" => entry.custom_kind = str_to_device_kind(val),
                     "hidden" => entry.hidden = parse_bool(val, false),
+                    "drain_rate" => {
+                        if let Ok(r) = val.parse::<u32>()
+                            && (15..=5000).contains(&r)
+                        {
+                            entry.drain_rate_hundredths = Some(r);
+                        }
+                    }
                     _ => {}
                 }
             } else {
@@ -576,6 +590,7 @@ mod tests {
                 custom_name: Some("My G7 Pro".to_string()),
                 custom_kind: Some(DeviceKind::Gamepad),
                 hidden: true,
+                drain_rate_hundredths: Some(250),
             },
         );
 

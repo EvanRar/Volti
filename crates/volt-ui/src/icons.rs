@@ -669,35 +669,56 @@ pub fn draw_glyph(
             canvas.draw_line_aa(map_pt(ox, oy, s, 5.5, 12.0), map_pt(ox, oy, s, 10.5, 17.0), stroke_dip, color, true);
         }
         GlyphKind::Refresh => {
+            // Smooth 285-degree clockwise arc ending at 320 deg (top-right) + crisp arrowhead
             canvas.draw_arc(
                 map_pt(ox, oy, s, 12.0, 12.0),
-                6.8 * s,
-                -45.0,
-                290.0,
+                7.5 * s,
+                35.0,
+                285.0,
                 stroke_dip,
                 color,
                 true,
             );
-            canvas.draw_line_aa(map_pt(ox, oy, s, 16.8, 7.2), map_pt(ox, oy, s, 16.8, 3.8), stroke_dip, color, true);
-            canvas.draw_line_aa(map_pt(ox, oy, s, 16.8, 7.2), map_pt(ox, oy, s, 13.4, 7.2), stroke_dip, color, true);
+            canvas.draw_line_aa(map_pt(ox, oy, s, 17.75, 7.18), map_pt(ox, oy, s, 17.75, 3.1), stroke_dip, color, true);
+            canvas.draw_line_aa(map_pt(ox, oy, s, 17.75, 7.18), map_pt(ox, oy, s, 13.65, 7.18), stroke_dip, color, true);
         }
         GlyphKind::Settings => {
-            let c = map_pt(ox, oy, s, 12.0, 12.0);
-            canvas.stroke_ellipse(c, 2.7 * s, 2.7 * s, stroke_dip, color);
-            canvas.stroke_ellipse(c, 5.8 * s, 5.8 * s, stroke_dip, color);
-            for i in 0..8 {
-                let ang = (i as f32) * core::f32::consts::FRAC_PI_4;
-                let p0 = map_pt(ox, oy, s, 12.0 + 5.8 * ang.cos(), 12.0 + 5.8 * ang.sin());
-                let p1 = map_pt(ox, oy, s, 12.0 + 8.3 * ang.cos(), 12.0 + 8.3 * ang.sin());
-                canvas.draw_line_aa(p0, p1, stroke_dip, color, true);
+            // Clean 6-tooth Fluent gear outline + centered inner ring (no overlapping spoke clutter)
+            let mut gear_pts = [(0.0_f32, 0.0_f32); 24];
+            let root_r = 6.2_f32;
+            let outer_r = 8.8_f32;
+            for k in 0..6 {
+                let base = (k as f32) * 60.0 - 90.0;
+                let angles = [base - 21.0, base - 13.0, base + 13.0, base + 21.0];
+                let radii = [root_r, outer_r, outer_r, root_r];
+                for j in 0..4 {
+                    let rad = angles[j].to_radians();
+                    gear_pts[k * 4 + j] = (12.0 + radii[j] * rad.cos(), 12.0 + radii[j] * rad.sin());
+                }
             }
+            if let Ok(geom) = build_closed_poly(&canvas.d2d_factory, &gear_pts, ox, oy, s, false) {
+                canvas.draw_geometry_stroke(&geom, stroke_dip, color, true);
+            }
+            canvas.stroke_ellipse(map_pt(ox, oy, s, 12.0, 12.0), 2.8 * s, 2.8 * s, stroke_dip, color);
         }
         GlyphKind::Pin => {
-            canvas.draw_line_aa(map_pt(ox, oy, s, 13.5, 4.5), map_pt(ox, oy, s, 19.5, 10.5), stroke_dip, color, true);
-            canvas.draw_line_aa(map_pt(ox, oy, s, 14.5, 5.5), map_pt(ox, oy, s, 9.5, 10.5), stroke_dip, color, true);
-            canvas.draw_line_aa(map_pt(ox, oy, s, 18.5, 9.5), map_pt(ox, oy, s, 13.5, 14.5), stroke_dip, color, true);
-            canvas.draw_line_aa(map_pt(ox, oy, s, 7.0, 9.0), map_pt(ox, oy, s, 15.0, 17.0), stroke_dip, color, true);
-            canvas.draw_line_aa(map_pt(ox, oy, s, 11.0, 13.0), map_pt(ox, oy, s, 5.0, 19.0), stroke_dip, color, true);
+            // 45-deg tilted thumbtack: clean closed cap-and-flange silhouette + single stem
+            let pin_pts = [
+                (14.2_f32, 3.4_f32),
+                (20.6, 9.8),
+                (19.2, 11.2),
+                (15.4, 13.0),
+                (16.2, 13.8),
+                (14.8, 15.2),
+                (8.8, 9.2),
+                (10.2, 7.8),
+                (11.0, 8.6),
+                (12.8, 4.8),
+            ];
+            if let Ok(geom) = build_closed_poly(&canvas.d2d_factory, &pin_pts, ox, oy, s, false) {
+                canvas.draw_geometry_stroke(&geom, stroke_dip, color, true);
+            }
+            canvas.draw_line_aa(map_pt(ox, oy, s, 11.8, 12.2), map_pt(ox, oy, s, 4.4, 19.6), stroke_dip, color, true);
         }
         GlyphKind::ChargingBolt => {
             let pts = [

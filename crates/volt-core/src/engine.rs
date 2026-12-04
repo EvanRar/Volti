@@ -79,6 +79,8 @@ struct CachedDevice {
     group_key: String,
     last_seen: Instant,
     is_present_now: bool,
+    last_live_pct: Option<u8>,
+    inferred_charging_until: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -340,11 +342,32 @@ impl VoltEngine {
                 continue;
             }
             let key = normalize_merge_key(&raw);
+            let prev = self.retained.get(&key);
             if raw.asleep && raw.battery_percent.is_none()
-                && let Some(prev) = self.retained.get(&key)
+                && let Some(p) = prev
             {
-                raw.battery_percent = prev.last_raw.battery_percent;
+                raw.battery_percent = p.last_raw.battery_percent;
             }
+            let prev_live_pct = prev.and_then(|p| p.last_live_pct);
+            let mut inferred_charging_until =
+                prev.and_then(|p| p.inferred_charging_until).filter(|&u| now < u);
+            if raw.power_state == PowerState::Charging || raw.power_state == PowerState::Full {
+                inferred_charging_until = None;
+            } else if !raw.asleep
+                && let Some(new_pct) = raw.battery_percent
+                && let Some(old_pct) = prev_live_pct
+            {
+                if new_pct > old_pct && (new_pct - old_pct) <= 15 {
+                    inferred_charging_until = Some(now + Duration::from_secs(180));
+                } else if new_pct < old_pct {
+                    inferred_charging_until = None;
+                }
+            }
+            let last_live_pct = if !raw.asleep && raw.battery_percent.is_some() {
+                raw.battery_percent
+            } else {
+                prev_live_pct
+            };
             self.retained.insert(
                 key,
                 CachedDevice {
@@ -352,6 +375,8 @@ impl VoltEngine {
                     group_key,
                     last_seen: now,
                     is_present_now: true,
+                    last_live_pct,
+                    inferred_charging_until,
                 },
             );
         }
@@ -397,17 +422,30 @@ impl VoltEngine {
                 None => BatteryLevel::Unknown,
             };
 
-            let endurance = if conn_state == ConnectionState::Offline {
-                volt_model::EnduranceEstimate::None
-            } else {
-                self.endurance
-                    .record(id, ts_secs, raw.battery_percent, raw.power_state)
-            };
-
             let prefs = cfg.devices.get(id);
             if prefs.is_some_and(|p| p.hidden) {
                 continue;
             }
+            if let Some(rate_hundredths) = prefs.and_then(|p| p.drain_rate_hundredths) {
+                self.endurance.seed_rate(id, rate_hundredths as f32 / 100.0);
+            }
+            let effective_power = if cached.inferred_charging_until.is_some_and(|u| now < u)
+                && raw.power_state != PowerState::Full
+            {
+                PowerState::Charging
+            } else if raw.power_state == PowerState::Unknown && raw.battery_percent == Some(100) {
+                PowerState::Discharging
+            } else {
+                raw.power_state
+            };
+
+            let endurance = if conn_state == ConnectionState::Offline {
+                volt_model::EnduranceEstimate::None
+            } else {
+                self.endurance
+                    .record(id, ts_secs, raw.battery_percent, effective_power)
+            };
+
             let refresh_policy = prefs.map(|p| p.refresh_policy).unwrap_or(RefreshPolicy::Adaptive);
             let low_threshold = prefs.map(|p| p.low_threshold).unwrap_or(20);
             let critical_threshold = prefs.map(|p| p.critical_threshold).unwrap_or(10);
@@ -430,13 +468,7 @@ impl VoltEngine {
                 connection: raw.conn,
                 connection_state: conn_state,
                 battery,
-                power_state: if raw.power_state == PowerState::Unknown
-                    && raw.battery_percent == Some(100)
-                {
-                    PowerState::Discharging
-                } else {
-                    raw.power_state
-                },
+                power_state: effective_power,
                 endurance,
                 low_threshold,
                 critical_threshold,
@@ -469,6 +501,19 @@ impl VoltEngine {
             hotplug_rebuilt: rebuilt,
             elapsed_ms: t0.elapsed().as_millis() as u64,
         }
+    }
+
+    pub fn learned_drain_rates(&self) -> HashMap<String, u32> {
+        let mut out = HashMap::new();
+        for id in self.retained.keys() {
+            if let Some(rate) = self.endurance.learned_rate(id) {
+                let h = (rate * 100.0).round() as u32;
+                if (15..=5000).contains(&h) {
+                    out.insert(id.clone(), h);
+                }
+            }
+        }
+        out
     }
 
     pub fn generate_probe_report(&mut self, cfg: &AppConfig) -> String {
@@ -673,6 +718,23 @@ impl VoltEngine {
                         iface.pid,
                         flen,
                         hex.join(" ")
+                    ));
+                    req.fill(0);
+                    if off == 1 {
+                        req[0] = 0x00;
+                    }
+                    req[off] = 0x82;
+                    req[off + 7] = 0x7D;
+                    let w82 = dev.set_feature(&req[..flen]);
+                    let mut r82 = [0u8; 65];
+                    let g82 = dev.get_feature(0x00, &mut r82[..flen]);
+                    let hex82: Vec<String> = r82[..flen.min(16)].iter().map(|b| format!("{b:02X}")).collect();
+                    s.push_str(&format!(
+                        "  * {:04X}:{:04X} (82) flen={} set={w82} get={g82} data={}\r\n",
+                        iface.vid,
+                        iface.pid,
+                        flen,
+                        hex82.join(" ")
                     ));
                 } else {
                     for &rid in &[0x00u8, 0x04, 0x05, 0x06, 0x08] {

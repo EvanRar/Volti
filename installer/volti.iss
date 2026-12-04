@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.2"
+  #define MyAppVersion "0.2.3"
 #endif
 
 [Setup]
@@ -29,8 +29,9 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 LicenseFile=..\LICENSE
-LanguageDetectionMethod=uilanguage
-ShowLanguageDialog=auto
+LanguageDetectionMethod=locale
+UsePreviousLanguage=no
+ShowLanguageDialog=yes
 
 [Languages]
 Name: "chinesesimplified"; MessagesFile: "compiler:Default.isl,ChineseSimplified.isl"

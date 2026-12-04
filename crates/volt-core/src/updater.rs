@@ -16,11 +16,14 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetUserDefaultUILanguage() -> u16;
+    fn GetUserDefaultLCID() -> u32;
 }
 
 fn prefer_gitee_primary() -> bool {
-    // Primary language ID 0x0004 = LANG_CHINESE
-    (unsafe { GetUserDefaultUILanguage() } & 0x03FF) == 0x0004
+    // Primary language ID 0x0004 = LANG_CHINESE (match either Windows UI language or regional locale)
+    let ui = unsafe { GetUserDefaultUILanguage() } & 0x03FF;
+    let lcid = (unsafe { GetUserDefaultLCID() } & 0x03FF) as u16;
+    ui == 0x0004 || lcid == 0x0004
 }
 
 const WINHTTP_ACCESS_TYPE_DEFAULT_PROXY: u32 = 0;

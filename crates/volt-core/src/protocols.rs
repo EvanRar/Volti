@@ -2893,6 +2893,26 @@ fn query_extended_families(
                         if dev.get_feature(rid, &mut r[..flen])
                             && parse_rongyuan_f7(&r[..flen], out)
                         {
+                            // Query 0x82 charging status if F7 report did not report charging.
+                            if out.power_state != PowerState::Charging {
+                                req.fill(0);
+                                if off == 1 {
+                                    req[0] = rid;
+                                }
+                                req[off] = 0x82;
+                                req[off + 7] = 0x7D; // 255 - 0x82
+                                if dev.set_feature(&req[..flen]) {
+                                    unsafe {
+                                        Sleep(25);
+                                    }
+                                    if dev.get_feature(rid, &mut r[..flen])
+                                        && parse_rongyuan_82(&r[..flen]) == Some(PowerState::Charging)
+                                    {
+                                        out.power_state = PowerState::Charging;
+                                        out.asleep = false;
+                                    }
+                                }
+                            }
                             return Some(out.clone());
                         }
                     }
@@ -3661,6 +3681,21 @@ pub fn parse_mchose_by_wireless(buf: &[u8], out: &mut RawReading) -> bool {
     true
 }
 
+pub fn parse_rongyuan_82(buf: &[u8]) -> Option<PowerState> {
+    let d = if buf.len() >= 3 && matches!(buf[0], 0x00 | 0x03) && buf[1] == 0x82 {
+        &buf[1..]
+    } else if buf.len() >= 2 && buf[0] == 0x82 {
+        buf
+    } else {
+        return None;
+    };
+    match d[1] {
+        1 => Some(PowerState::Charging),
+        0 => Some(PowerState::Discharging),
+        _ => None,
+    }
+}
+
 pub fn parse_rongyuan_f7(buf: &[u8], out: &mut RawReading) -> bool {
     if buf.len() < 7 {
         return false;
@@ -3985,5 +4020,22 @@ mod tests {
             ..base
         };
         assert_eq!(broad_scan_candidates(&kb), &[ProtoVariant::MchoseBy20B]);
+    }
+
+    #[test]
+    fn rongyuan_82_parses_charging_status() {
+        let mut chg_buf = [0u8; 65];
+        chg_buf[0] = 0x00;
+        chg_buf[1] = 0x82;
+        chg_buf[2] = 0x01;
+        assert_eq!(parse_rongyuan_82(&chg_buf), Some(PowerState::Charging));
+
+        let mut dis_buf = [0u8; 64];
+        dis_buf[0] = 0x82;
+        dis_buf[1] = 0x00;
+        assert_eq!(parse_rongyuan_82(&dis_buf), Some(PowerState::Discharging));
+
+        let zeros = [0u8; 65];
+        assert_eq!(parse_rongyuan_82(&zeros), None);
     }
 }

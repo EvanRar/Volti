@@ -434,17 +434,24 @@ pub fn draw_icon_button(
         theme.text_disabled
     } else if active {
         theme.accent
+    } else if state == ControlState::Hover || state == ControlState::Pressed {
+        theme.text_primary
     } else {
-        theme.text_secondary
+        theme.text_primary.with_alpha(0.82)
     };
-    let icon_sz = (r.width.min(r.height) * 0.58).clamp(13.0, 18.0);
+    let icon_sz = (r.width.min(r.height) * 0.66).clamp(16.0, 20.0);
     let icon_rect = RectF::new(
         r.x + (r.width - icon_sz) * 0.5,
         r.y + (r.height - icon_sz) * 0.5,
         icon_sz,
         icon_sz,
     );
-    draw_glyph(canvas, icon_rect, glyph, fg, 1.15);
+    let stroke = if active || state == ControlState::Hover {
+        1.5
+    } else {
+        1.4
+    };
+    draw_glyph(canvas, icon_rect, glyph, fg, stroke);
     if state == ControlState::Focused {
         draw_focus_indicator(canvas, theme, dpi, r, 5.0);
     }
@@ -711,7 +718,8 @@ pub fn draw_device_row(
             match dev.endurance {
                 EnduranceEstimate::ExactHours(_)
                 | EnduranceEstimate::Days(_)
-                | EnduranceEstimate::DayRange(_, _) => {
+                | EnduranceEstimate::DayRange(_, _)
+                | EnduranceEstimate::Estimating => {
                     format!("{conn_lbl} · {} · {status_lbl}", dev.endurance.format_text(locale))
                 }
                 _ => {
@@ -824,13 +832,13 @@ pub fn draw_device_row(
     } else {
         r.height
     };
-    let chev_rect = RectF::new(right_edge - 12.0, r.y + (chev_top_h - 12.0) * 0.5, 12.0, 12.0);
+    let chev_rect = RectF::new(right_edge - 13.0, r.y + (chev_top_h - 13.0) * 0.5, 13.0, 13.0);
     let chev_glyph = match expanded {
         Some(true) => GlyphKind::ChevronUp,
         Some(false) => GlyphKind::ChevronDown,
         None => GlyphKind::ChevronRight,
     };
-    draw_glyph(canvas, chev_rect, chev_glyph, theme.text_tertiary, 1.15);
+    draw_glyph(canvas, chev_rect, chev_glyph, theme.text_tertiary, 1.3);
 
     if state == ControlState::Focused {
         draw_focus_indicator(canvas, theme, dpi, r, radius);

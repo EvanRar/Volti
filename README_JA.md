@@ -6,7 +6,7 @@
     Pure Rust + Direct2D 製 · マウス / キーボード / ヘッドセット / ゲームパッド対応 · 2.4GHz / Bluetooth / NearLink / Xbox · 待機時 <b>0% CPU</b>・<b>~0.14 MB RAM</b>・<b>669 KB</b> 単一実行ファイル
   </p>
   <p>
-    <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.2" src="https://img.shields.io/badge/release-v0.2.2-8CA3BE?style=flat-square" /></a>
+    <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.3" src="https://img.shields.io/badge/release-v0.2.3-8CA3BE?style=flat-square" /></a>
     <a href="LICENSE"><img alt="License GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0-007EC6?style=flat-square" /></a>
     <img alt="Platform Windows 10/11 x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-007EC6?style=flat-square" />
     <img alt="Binary 669 KB" src="https://img.shields.io/badge/size-669%20KB-44CC11?style=flat-square" />
@@ -60,7 +60,7 @@
 
 ---
 
-## 実測ベンチマーク（v0.2.2）
+## 実測ベンチマーク（v0.2.3）
 
 | 項目 | 実測値 | 備考 |
 | --- | --- | --- |
@@ -75,7 +75,7 @@
 
 ## ダウンロード & ソースビルド
 
-[**GitHub Releases**](https://github.com/EvanRar/Volti/releases/latest) または [**Gitee Releases ミラー**](https://gitee.com/Evanr5/Volti/releases) から **`Volti-Setup-v0.2.2-x64.exe`** あるいはポータブル版 **`Volti-v0.2.2-x64-portable.zip`** を取得できます（全成果物に `SHA256SUMS.txt` が付属し、Gitee / GitHub 自動フォールバック更新に対応）。
+[**GitHub Releases**](https://github.com/EvanRar/Volti/releases/latest) または [**Gitee Releases ミラー**](https://gitee.com/Evanr5/Volti/releases) から **`Volti-Setup-v0.2.3-x64.exe`** あるいはポータブル版 **`Volti-v0.2.3-x64-portable.zip`** を取得できます（全成果物に `SHA256SUMS.txt` が付属し、Gitee / GitHub 自動フォールバック更新に対応）。
 
 ```powershell
 cargo check --workspace

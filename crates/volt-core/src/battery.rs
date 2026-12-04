@@ -83,6 +83,23 @@ impl EnduranceTracker {
         Self::default()
     }
 
+    pub fn seed_rate(&mut self, device_id: &str, rate_pct_per_hr: f32) {
+        if !(0.15..=50.0).contains(&rate_pct_per_hr) {
+            return;
+        }
+        let ring = self.devices.entry(device_id.to_string()).or_default();
+        if ring.ewma_drain_pct_per_hr <= 0.0 {
+            ring.ewma_drain_pct_per_hr = rate_pct_per_hr;
+        }
+    }
+
+    pub fn learned_rate(&self, device_id: &str) -> Option<f32> {
+        self.devices
+            .get(device_id)
+            .map(|r| r.ewma_drain_pct_per_hr)
+            .filter(|&rate| (0.15..=50.0).contains(&rate))
+    }
+
     /// Records an observation (`ts_secs` monotonic seconds, `pct` 0..=100) and returns an estimate.
     pub fn record(
         &mut self,
@@ -139,6 +156,9 @@ impl EnduranceTracker {
         }
 
         if ring.len < 2 {
+            if ring.ewma_drain_pct_per_hr >= 0.15 {
+                return hours_to_estimate(pct, ring.ewma_drain_pct_per_hr);
+            }
             return EnduranceEstimate::Estimating;
         }
 
@@ -148,7 +168,10 @@ impl EnduranceTracker {
 
         let span_secs = last.ts_secs.saturating_sub(first.ts_secs);
         let drop = first.pct.saturating_sub(last.pct);
-        if span_secs < 600 || drop < 2 {
+        if span_secs < 300 || drop < 1 {
+            if ring.ewma_drain_pct_per_hr >= 0.15 {
+                return hours_to_estimate(pct, ring.ewma_drain_pct_per_hr);
+            }
             return EnduranceEstimate::Estimating;
         }
 
@@ -159,21 +182,25 @@ impl EnduranceTracker {
             long_rate
         };
 
-        let rate = blended_rate.clamp(0.15, 50.0);
-        let hours = ((pct as f32) / rate).clamp(0.0, 24.0 * 90.0);
+        hours_to_estimate(pct, blended_rate)
+    }
+}
 
-        if hours < 48.0 {
-            let h = hours.round().max(1.0) as u32;
-            EnduranceEstimate::ExactHours(h)
+fn hours_to_estimate(pct: u8, raw_rate: f32) -> EnduranceEstimate {
+    let rate = raw_rate.clamp(0.15, 50.0);
+    let hours = ((pct as f32) / rate).clamp(0.0, 24.0 * 90.0);
+
+    if hours < 48.0 {
+        let h = hours.round().max(1.0) as u32;
+        EnduranceEstimate::ExactHours(h)
+    } else {
+        let days_f = hours / 24.0;
+        if days_f <= 7.0 {
+            EnduranceEstimate::Days(days_f.round().max(2.0) as u32)
         } else {
-            let days_f = hours / 24.0;
-            if days_f <= 7.0 {
-                EnduranceEstimate::Days(days_f.round().max(2.0) as u32)
-            } else {
-                let lo = days_f.floor().max(2.0) as u32;
-                let hi = (lo + 1).max(days_f.ceil() as u32);
-                EnduranceEstimate::DayRange(lo, hi)
-            }
+            let lo = days_f.floor().max(2.0) as u32;
+            let hi = (lo + 1).max(days_f.ceil() as u32);
+            EnduranceEstimate::DayRange(lo, hi)
         }
     }
 }
@@ -217,5 +244,26 @@ mod tests {
         t3.record("kb", 0, Some(90), PowerState::Discharging);
         let est3 = t3.record("kb", 14_400, Some(88), PowerState::Discharging);
         assert_eq!(est3, EnduranceEstimate::DayRange(7, 8));
+    }
+
+    #[test]
+    fn seeded_and_single_percent_drop_produce_estimate() {
+        let mut t = EnduranceTracker::new();
+        t.seed_rate("mouse", 2.0);
+        assert_eq!(
+            t.record("mouse", 0, Some(90), PowerState::Discharging),
+            EnduranceEstimate::ExactHours(45)
+        );
+
+        let mut t2 = EnduranceTracker::new();
+        assert_eq!(
+            t2.record("mouse2", 0, Some(90), PowerState::Discharging),
+            EnduranceEstimate::Estimating
+        );
+        // 1% drop over 10 min => 6%/hr => 89/6 ~ 15h
+        assert_eq!(
+            t2.record("mouse2", 600, Some(89), PowerState::Discharging),
+            EnduranceEstimate::ExactHours(15)
+        );
     }
 }

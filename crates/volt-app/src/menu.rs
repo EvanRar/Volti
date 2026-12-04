@@ -3,9 +3,7 @@
 
 use crate::taskbar_bar::TASKBAR_BAR_STYLES;
 use volt_core::AppConfig;
-use volt_model::{
-    BackdropMode, Color, FlyoutMode, Locale, PointF, RectF, ThemeMode, TrayIconStyle, WidgetStyle,
-};
+use volt_model::{BackdropMode, Color, FlyoutMode, Locale, PointF, RectF, WidgetStyle};
 use volt_ui::ThemeTokens;
 use volt_ui::dwm::apply_window_chrome;
 use volt_ui::icons::{GlyphKind, draw_glyph};
@@ -42,15 +40,20 @@ pub const MCMD_OPEN_FLYOUT: usize = 1;
 pub const MCMD_REFRESH: usize = 2;
 pub const MCMD_OPEN_SETTINGS: usize = 3;
 pub const MCMD_TOGGLE_BAR: usize = 4;
+#[allow(dead_code)]
 pub const MCMD_TOGGLE_MULTI_TRAY: usize = 5;
 pub const MCMD_TOGGLE_WIDGET: usize = 6;
+#[allow(dead_code)]
 pub const MCMD_TOGGLE_AUTOSTART: usize = 7;
 pub const MCMD_EXIT: usize = 8;
 pub const MCMD_CHECK_UPDATES: usize = 9;
 
 pub const MCMD_SET_BAR_STYLE: usize = 20;
+#[allow(dead_code)]
 pub const MCMD_SET_TRAY_STYLE: usize = 21;
+#[allow(dead_code)]
 pub const MCMD_SET_BACKDROP: usize = 22;
+#[allow(dead_code)]
 pub const MCMD_SET_THEME: usize = 23;
 pub const MCMD_SET_FLYOUT_MODE: usize = 24;
 
@@ -464,17 +467,17 @@ impl WindowsPosFlags {
 
 fn bar_style_short_name(style: WidgetStyle, zh: bool) -> &'static str {
     match (style, zh) {
-        (WidgetStyle::Inline, true) => "图标数字",
+        (WidgetStyle::Inline, true) => "内联",
         (WidgetStyle::Inline, false) => "Inline",
-        (WidgetStyle::Fill, true) => "渐变剪影",
-        (WidgetStyle::Fill, false) => "Filled",
-        (WidgetStyle::Ring, true) => "极简圆环",
+        (WidgetStyle::Fill, true) => "填充",
+        (WidgetStyle::Fill, false) => "Fill",
+        (WidgetStyle::Ring, true) => "环形",
         (WidgetStyle::Ring, false) => "Ring",
-        (WidgetStyle::Array, true) => "图上数下",
-        (WidgetStyle::Array, false) => "Stacked",
+        (WidgetStyle::Array, true) => "阵列",
+        (WidgetStyle::Array, false) => "Array",
         (WidgetStyle::Numeric, true) => "纯数字",
         (WidgetStyle::Numeric, false) => "Numeric",
-        (_, true) => "图标数字",
+        (_, true) => "内联",
         (_, false) => "Inline",
     }
 }
@@ -524,83 +527,6 @@ fn sep() -> MenuItem {
 fn build_items(cfg: &AppConfig) -> Vec<MenuItem> {
     let zh = cfg.locale == Locale::ZhCn;
 
-    // Level 3 submenus under "外观与显示" (Level 2 -> Level 3)
-    let bar_style_children: Vec<MenuItem> = TASKBAR_BAR_STYLES
-        .iter()
-        .enumerate()
-        .map(|(i, &st)| {
-            leaf(
-                MCMD_SET_BAR_STYLE,
-                i,
-                bar_style_short_name(st, zh),
-                Some(cfg.taskbar_bar_style == st),
-                None,
-            )
-        })
-        .collect();
-
-    let tray_style_children: Vec<MenuItem> = TrayIconStyle::ALL
-        .iter()
-        .enumerate()
-        .map(|(i, &st)| {
-            leaf(
-                MCMD_SET_TRAY_STYLE,
-                i,
-                st.name(cfg.locale),
-                Some(cfg.tray_style == st),
-                None,
-            )
-        })
-        .collect();
-
-    let backdrop_children = vec![
-        leaf(
-            MCMD_SET_BACKDROP,
-            0,
-            if zh { "Acrylic 磨砂" } else { "Acrylic" },
-            Some(cfg.backdrop == BackdropMode::Acrylic),
-            None,
-        ),
-        leaf(
-            MCMD_SET_BACKDROP,
-            1,
-            "Mica",
-            Some(cfg.backdrop == BackdropMode::Mica),
-            None,
-        ),
-        leaf(
-            MCMD_SET_BACKDROP,
-            2,
-            if zh { "纯色背景" } else { "Solid" },
-            Some(cfg.backdrop == BackdropMode::Solid),
-            None,
-        ),
-    ];
-
-    let theme_children = vec![
-        leaf(
-            MCMD_SET_THEME,
-            0,
-            if zh { "跟随系统" } else { "System" },
-            Some(cfg.theme_mode == ThemeMode::System),
-            None,
-        ),
-        leaf(
-            MCMD_SET_THEME,
-            1,
-            if zh { "深色主题" } else { "Dark" },
-            Some(cfg.theme_mode == ThemeMode::Dark),
-            None,
-        ),
-        leaf(
-            MCMD_SET_THEME,
-            2,
-            if zh { "浅色主题" } else { "Light" },
-            Some(cfg.theme_mode == ThemeMode::Light),
-            None,
-        ),
-    ];
-
     let flyout_mode_children = vec![
         leaf(
             MCMD_SET_FLYOUT_MODE,
@@ -618,37 +544,24 @@ fn build_items(cfg: &AppConfig) -> Vec<MenuItem> {
         ),
     ];
 
-    let appearance_l2 = vec![
-        branch(if zh { "任务栏样式" } else { "Taskbar Style" }, None, bar_style_children),
-        branch(if zh { "托盘图标样式" } else { "Tray Icon Style" }, None, tray_style_children),
-        branch(if zh { "背景材质" } else { "Backdrop" }, None, backdrop_children),
-        branch(if zh { "主题风格" } else { "Theme" }, None, theme_children),
-        branch(if zh { "面板视图" } else { "Flyout Mode" }, None, flyout_mode_children),
-    ];
-
-    let widget_l2 = vec![
-        leaf(
-            MCMD_TOGGLE_BAR,
-            0,
-            if zh { "任务栏内联条" } else { "Taskbar Inline Bar" },
-            Some(cfg.taskbar_bar_enabled),
+    let mut bar_children = Vec::with_capacity(2 + TASKBAR_BAR_STYLES.len());
+    bar_children.push(leaf(
+        MCMD_TOGGLE_BAR,
+        0,
+        if zh { "显示任务栏组件" } else { "Show Taskbar Bar" },
+        Some(cfg.taskbar_bar_enabled),
+        None,
+    ));
+    bar_children.push(sep());
+    for (i, &st) in TASKBAR_BAR_STYLES.iter().enumerate() {
+        bar_children.push(leaf(
+            MCMD_SET_BAR_STYLE,
+            i,
+            bar_style_short_name(st, zh),
+            Some(cfg.taskbar_bar_style == st),
             None,
-        ),
-        leaf(
-            MCMD_TOGGLE_MULTI_TRAY,
-            0,
-            if zh { "托盘多设备图标" } else { "Multi-Device Tray Icons" },
-            Some(cfg.multi_tray_icons),
-            None,
-        ),
-        leaf(
-            MCMD_TOGGLE_WIDGET,
-            0,
-            if zh { "桌面迷你浮窗" } else { "Desktop Floating Widget" },
-            Some(cfg.widget_enabled),
-            None,
-        ),
-    ];
+        ));
+    }
 
     vec![
         leaf(
@@ -667,28 +580,29 @@ fn build_items(cfg: &AppConfig) -> Vec<MenuItem> {
         ),
         sep(),
         branch(
-            if zh { "外观与显示" } else { "Appearance" },
+            if zh { "面板视图" } else { "Flyout Mode" },
             None,
-            appearance_l2,
+            flyout_mode_children,
         ),
         branch(
-            if zh { "组件与托盘" } else { "Bar & Tray" },
+            if zh { "任务栏组件" } else { "Taskbar Bar" },
             None,
-            widget_l2,
+            bar_children,
         ),
+        leaf(
+            MCMD_TOGGLE_WIDGET,
+            0,
+            if zh { "桌面迷你浮窗" } else { "Desktop Floating Widget" },
+            Some(cfg.widget_enabled),
+            None,
+        ),
+        sep(),
         leaf(
             MCMD_OPEN_SETTINGS,
             0,
-            if zh { "系统设置" } else { "Settings" },
+            if zh { "系统设置..." } else { "Settings..." },
             None,
             Some(GlyphKind::Settings),
-        ),
-        leaf(
-            MCMD_TOGGLE_AUTOSTART,
-            0,
-            if zh { "开机静默自启" } else { "Launch at Startup" },
-            Some(cfg.autostart),
-            None,
         ),
         leaf(
             MCMD_CHECK_UPDATES,
@@ -806,11 +720,11 @@ fn paint_level(
                     c.fill_rounded_rect(row_r, 5.0, theme.control_hover);
                 }
 
-                let icon_r = RectF::new(row_r.x + 9.0, row_r.y + 8.0, 14.0, 14.0);
+                let icon_r = RectF::new(row_r.x + 8.5, row_r.y + 7.5, 15.0, 15.0);
                 if it.checked == Some(true) {
-                    draw_glyph(c, icon_r, GlyphKind::Check, theme.accent, 1.35);
+                    draw_glyph(c, icon_r, GlyphKind::Check, theme.accent, 1.45);
                 } else if let Some(g) = it.glyph {
-                    draw_glyph(c, icon_r, g, theme.text_secondary, 1.15);
+                    draw_glyph(c, icon_r, g, theme.text_primary.with_alpha(0.85), 1.35);
                 }
 
                 let right_pad = if it.children.is_empty() { 10.0 } else { 24.0 };
