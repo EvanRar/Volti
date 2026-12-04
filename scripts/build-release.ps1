@@ -25,11 +25,20 @@ function Find-Vcvars64 {
 
 $vcvars = Find-Vcvars64
 $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
+$tmpCmd = Join-Path ([System.IO.Path]::GetTempPath()) ("volti_build_" + [System.Guid]::NewGuid().ToString("N") + ".cmd")
 
 Push-Location $RootDir
 try {
     $env:RUSTFLAGS = "-C link-arg=/NODEFAULTLIB:vcruntime.lib -C link-arg=libvcruntime.lib -C link-arg=/OPT:REF -C link-arg=/OPT:ICF=4 -C link-arg=/NOVCFEATURE -C link-arg=/NOCOFFGRPINFO"
-    cmd /c "`"$vcvars`" >nul 2>&1 && set PATH=$cargoBin;%PATH% && cargo build -p volt-app --bin volti --release"
+    $cmdLines = @(
+        "@echo off",
+        "call `"$vcvars`" >nul 2>&1",
+        "if errorlevel 1 exit /b 1",
+        "if exist `"$cargoBin`" set `"PATH=$cargoBin;%PATH%`"",
+        "cargo build -p volt-app --bin volti --release"
+    )
+    [System.IO.File]::WriteAllLines($tmpCmd, $cmdLines, [System.Text.UTF8Encoding]::new($false))
+    & cmd.exe /c $tmpCmd
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     $exePath = Join-Path $RootDir "target\release\volti.exe"
@@ -39,6 +48,7 @@ try {
         Write-Host ("[Volti] Release EXE: {0} ({1} KB / {2} bytes)" -f $exePath, $kb, $bytes) -ForegroundColor Green
     }
 } finally {
+    Remove-Item $tmpCmd -Force -ErrorAction SilentlyContinue
     Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
     Pop-Location
 }
