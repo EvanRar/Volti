@@ -90,7 +90,7 @@ impl TrayController {
         }
         if let Some(cur) = devices
             .iter()
-            .find(|d| d.connection_state == volt_model::ConnectionState::Online)
+            .find(|d| d.connection_state != volt_model::ConnectionState::Offline)
         {
             return Some(cur);
         }

@@ -12,6 +12,7 @@ pub mod gamepad_os;
 pub mod hid;
 pub mod hidpp;
 pub mod notifications;
+pub mod passive_hid;
 pub mod protocols;
 pub mod scheduler;
 pub mod serial_atk;
@@ -26,6 +27,7 @@ pub mod device {
 pub use config::{AppConfig, DevicePrefs, default_config_path, default_rules_path};
 pub use engine::{PollResult, VoltEngine, format_refresh_label};
 pub use notifications::{NotificationEngine, NotificationEvent, NotificationKind, detect_smart_dnd};
+pub use passive_hid::{PassiveBatteryUpdate, PassiveHidWatcher, PassiveProto, PassiveTarget};
 pub use scheduler::AdaptiveScheduler;
 pub use updater::{
     CURRENT_VERSION, GITEE_REPO, GITHUB_REPO, UpdateCheckResult, UpdateInfo, check_for_updates,

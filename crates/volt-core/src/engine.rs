@@ -18,8 +18,10 @@ use crate::hid::{
     HidHandle, HidInterfaceInfo, HotplugTracker, enumerate_hid_interfaces, infer_kind_from_group,
 };
 use crate::hidpp::poll_all_logitech;
+use crate::passive_hid::{PassiveBatteryUpdate, PassiveProto, PassiveTarget};
 use crate::protocols::{
-    PROTOCOLS, broad_scan_candidates, matches_iface, query_broad_candidate, query_protocol_entry,
+    PROTOCOLS, ProtoVariant, broad_scan_candidates, matches_iface, query_broad_candidate,
+    query_protocol_entry,
 };
 use crate::serial_atk::poll_atk_serial_headsets;
 use crate::user_rules::{UserRule, load_user_rules_from_file};
@@ -145,6 +147,7 @@ pub struct VoltEngine {
     endurance: EnduranceTracker,
     retained: HashMap<String, CachedDevice>,
     broad_negative_cache: HashSet<String>,
+    passive_targets: Vec<PassiveTarget>,
 }
 
 impl Default for VoltEngine {
@@ -164,7 +167,12 @@ impl VoltEngine {
             endurance: EnduranceTracker::new(),
             retained: HashMap::new(),
             broad_negative_cache: HashSet::new(),
+            passive_targets: Vec::new(),
         }
+    }
+
+    pub fn passive_targets(&self) -> &[PassiveTarget] {
+        &self.passive_targets
     }
 
     fn refresh_user_rules_if_needed(&mut self, force: bool) {
@@ -192,6 +200,7 @@ impl VoltEngine {
 
         let mut readings: Vec<(RawReading, String)> = Vec::with_capacity(12);
         let mut claimed_groups = vec![false; self.cached_ifaces.len()];
+        self.passive_targets.clear();
 
         {
             let _hid_guard = HidMutexGuard::acquire_timeout(200);
@@ -236,6 +245,16 @@ impl VoltEngine {
                             continue;
                         }
                         if let Some(r) = query_protocol_entry(entry, info, &self.cached_ifaces, 90) {
+                            if entry.variant == ProtoVariant::MchoseBy20B && info.input_len >= 20 {
+                                self.passive_targets.push(PassiveTarget {
+                                    stable_id: normalize_merge_key(&r),
+                                    path_wide: info.path_wide.clone(),
+                                    input_len: info.input_len as usize,
+                                    proto: PassiveProto::MchoseBy20B,
+                                    initial_pct: r.battery_percent,
+                                    initial_power: r.power_state,
+                                });
+                            }
                             readings.push((r, info.group_key.clone()));
                             mark_group_claimed(
                                 &self.cached_ifaces,
@@ -279,6 +298,16 @@ impl VoltEngine {
                 let mut hit = false;
                 for &variant in candidates {
                     if let Some(r) = query_broad_candidate(variant, info, &self.cached_ifaces) {
+                        if variant == ProtoVariant::MchoseBy20B && info.input_len >= 20 {
+                            self.passive_targets.push(PassiveTarget {
+                                stable_id: normalize_merge_key(&r),
+                                path_wide: info.path_wide.clone(),
+                                input_len: info.input_len as usize,
+                                proto: PassiveProto::MchoseBy20B,
+                                initial_pct: r.battery_percent,
+                                initial_power: r.power_state,
+                            });
+                        }
                         readings.push((r, info.group_key.clone()));
                         mark_group_claimed(
                             &self.cached_ifaces,
@@ -410,6 +439,9 @@ impl VoltEngine {
                     raw.battery_percent,
                     now,
                 );
+            if raw.conn == ConnectionKind::UsbWired {
+                raw.drop_when_missing = true;
+            }
             self.retained.insert(
                 key,
                 CachedDevice {
@@ -423,6 +455,16 @@ impl VoltEngine {
                     inferred_charging_until,
                 },
             );
+        }
+
+        for cached in self.retained.values_mut() {
+            if !cached.is_present_now {
+                cached.inferred_charging_until = None;
+                cached.consecutive_rises = 0;
+                if cached.last_raw.power_state == PowerState::Charging {
+                    cached.last_raw.power_state = PowerState::Discharging;
+                }
+            }
         }
 
         // Prune expired or drop_when_missing entries (unless dongle group is still plugged in within retention window).
@@ -444,6 +486,57 @@ impl VoltEngine {
             dongle_still_plugged && elapsed <= OFFLINE_RETAIN_SECS
         });
 
+        let snapshots = self.build_snapshots(cfg, now);
+
+        PollResult {
+            devices: snapshots,
+            hid_iface_count: self.cached_ifaces.len(),
+            hotplug_rebuilt: rebuilt,
+            elapsed_ms: t0.elapsed().as_millis() as u64,
+        }
+    }
+
+    pub fn apply_passive_updates(
+        &mut self,
+        updates: &[PassiveBatteryUpdate],
+        cfg: &AppConfig,
+    ) -> Option<PollResult> {
+        if updates.is_empty() {
+            return None;
+        }
+        let now = Instant::now();
+        let mut changed = false;
+        for u in updates {
+            if let Some(cached) = self.retained.get_mut(&u.stable_id) {
+                if let Some(pct) = u.battery_percent {
+                    cached.last_raw.battery_percent = Some(pct);
+                    cached.last_live_pct = Some(pct);
+                }
+                cached.last_raw.power_state = u.power_state;
+                cached.last_raw.asleep = false;
+                cached.is_present_now = true;
+                cached.last_seen = now;
+                cached.was_asleep = false;
+                if u.power_state != PowerState::Charging {
+                    cached.inferred_charging_until = None;
+                    cached.consecutive_rises = 0;
+                }
+                changed = true;
+            }
+        }
+        if !changed {
+            return None;
+        }
+        let devices = self.build_snapshots(cfg, now);
+        Some(PollResult {
+            devices,
+            hid_iface_count: self.cached_ifaces.len(),
+            hotplug_rebuilt: false,
+            elapsed_ms: 0,
+        })
+    }
+
+    fn build_snapshots(&mut self, cfg: &AppConfig, now: Instant) -> Vec<DeviceSnapshot> {
         let ts_secs = now.duration_since(self.start_instant).as_secs();
         let mut snapshots: Vec<DeviceSnapshot> = Vec::with_capacity(self.retained.len());
 
@@ -473,15 +566,7 @@ impl VoltEngine {
             if let Some(rate_hundredths) = prefs.and_then(|p| p.drain_rate_hundredths) {
                 self.endurance.seed_rate(id, rate_hundredths as f32 / 100.0);
             }
-            let effective_power = if cached.inferred_charging_until.is_some_and(|u| now < u)
-                && raw.power_state != PowerState::Full
-            {
-                PowerState::Charging
-            } else if raw.power_state == PowerState::Unknown && raw.battery_percent == Some(100) {
-                PowerState::Discharging
-            } else {
-                raw.power_state
-            };
+            let effective_power = resolve_effective_power(cached, now);
 
             let endurance = if conn_state == ConnectionState::Offline {
                 volt_model::EnduranceEstimate::None
@@ -525,26 +610,22 @@ impl VoltEngine {
             });
         }
 
-        // Deterministic sort: Online first, then lower battery (so low battery alerts surface first), then name.
+        // Stable hardware-identity sort so widgets, tray icons, and flyout rows never jump
+        // when wireless devices briefly enter sleep (`Stale`) or battery percentages cross.
         snapshots.sort_by(|a, b| {
-            let oa = a.connection_state == ConnectionState::Online;
-            let ob = b.connection_state == ConnectionState::Online;
-            ob.cmp(&oa)
-                .then_with(|| {
-                    a.battery
-                        .percent()
-                        .unwrap_or(255)
-                        .cmp(&b.battery.percent().unwrap_or(255))
-                })
-                .then_with(|| a.name.cmp(&b.name))
+            (
+                device_kind_sort_rank(a.kind),
+                a.name.to_ascii_lowercase(),
+                &a.id,
+            )
+                .cmp(&(
+                    device_kind_sort_rank(b.kind),
+                    b.name.to_ascii_lowercase(),
+                    &b.id,
+                ))
         });
 
-        PollResult {
-            devices: snapshots,
-            hid_iface_count: self.cached_ifaces.len(),
-            hotplug_rebuilt: rebuilt,
-            elapsed_ms: t0.elapsed().as_millis() as u64,
-        }
+        snapshots
     }
 
     pub fn learned_drain_rates(&self) -> HashMap<String, u32> {
@@ -963,6 +1044,38 @@ fn fallback_protocol_label(raw: &RawReading) -> String {
     }
 }
 
+fn device_kind_sort_rank(kind: volt_model::DeviceKind) -> u8 {
+    match kind {
+        volt_model::DeviceKind::Mouse => 0,
+        volt_model::DeviceKind::Keyboard => 1,
+        volt_model::DeviceKind::Headset => 2,
+        volt_model::DeviceKind::Earbuds => 3,
+        volt_model::DeviceKind::Gamepad => 4,
+        volt_model::DeviceKind::Speaker => 5,
+        volt_model::DeviceKind::Stylus => 6,
+    }
+}
+
+fn resolve_effective_power(cached: &CachedDevice, now: Instant) -> PowerState {
+    let raw = &cached.last_raw;
+    if !cached.is_present_now || raw.asleep {
+        return if raw.power_state == PowerState::Charging {
+            PowerState::Discharging
+        } else {
+            raw.power_state
+        };
+    }
+    if cached.inferred_charging_until.is_some_and(|u| now < u)
+        && raw.power_state != PowerState::Full
+    {
+        PowerState::Charging
+    } else if raw.power_state == PowerState::Unknown && raw.battery_percent == Some(100) {
+        PowerState::Discharging
+    } else {
+        raw.power_state
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1031,5 +1144,173 @@ mod tests {
         );
         assert_eq!(rises, 0);
         assert!(until.is_none());
+    }
+
+    #[test]
+    fn stale_or_missing_device_clears_ghost_charging_state() {
+        let t0 = Instant::now();
+        let make_cached = |is_present_now: bool, asleep: bool, raw_power: PowerState| {
+            let mut raw = RawReading::new(
+                volt_model::DeviceKind::Mouse,
+                ConnectionKind::Dongle24G,
+                "test",
+            );
+            raw.stable_id = "test:dev".to_string();
+            raw.name = "Test Mouse".to_string();
+            raw.battery_percent = Some(88);
+            raw.power_state = raw_power;
+            raw.asleep = asleep;
+            CachedDevice {
+                last_raw: raw,
+                group_key: String::new(),
+                last_seen: t0,
+                is_present_now,
+                last_live_pct: Some(88),
+                was_asleep: asleep,
+                consecutive_rises: 2,
+                inferred_charging_until: Some(t0 + Duration::from_secs(90)),
+            }
+        };
+
+        // Present & awake with active inference -> Charging
+        assert_eq!(
+            resolve_effective_power(&make_cached(true, false, PowerState::Charging), t0),
+            PowerState::Charging
+        );
+        // Missing (unplugged / vanished) -> clears ghost Charging immediately
+        assert_eq!(
+            resolve_effective_power(&make_cached(false, false, PowerState::Charging), t0),
+            PowerState::Discharging
+        );
+        // Sleeping wireless device -> clears ghost Charging immediately
+        assert_eq!(
+            resolve_effective_power(&make_cached(true, true, PowerState::Charging), t0),
+            PowerState::Discharging
+        );
+    }
+
+    #[test]
+    fn apply_passive_updates_flips_charging_state_without_active_poll() {
+        let mut engine = VoltEngine::new();
+        let cfg = AppConfig::default();
+        let mut raw = RawReading::new(
+            volt_model::DeviceKind::Keyboard,
+            ConnectionKind::Dongle24G,
+            "vendor_hid",
+        );
+        raw.stable_id = "hid:3554:fa09:vid_3554&pid_fa09".to_string();
+        raw.name = "2.4G Wireless Receiver".to_string();
+        raw.battery_percent = Some(92);
+        raw.power_state = PowerState::Discharging;
+        engine.retained.insert(
+            raw.stable_id.clone(),
+            CachedDevice {
+                last_raw: raw,
+                group_key: "vid_3554&pid_fa09".to_string(),
+                last_seen: Instant::now(),
+                is_present_now: true,
+                last_live_pct: Some(92),
+                was_asleep: false,
+                consecutive_rises: 0,
+                inferred_charging_until: None,
+            },
+        );
+
+        let res = engine
+            .apply_passive_updates(
+                &[PassiveBatteryUpdate {
+                    stable_id: "hid:3554:fa09:vid_3554&pid_fa09".to_string(),
+                    battery_percent: Some(93),
+                    power_state: PowerState::Charging,
+                }],
+                &cfg,
+            )
+            .expect("retained device should emit instant passive snapshot");
+        assert_eq!(res.elapsed_ms, 0);
+        assert_eq!(res.devices.len(), 1);
+        assert_eq!(res.devices[0].battery, BatteryLevel::Known(93));
+        assert_eq!(res.devices[0].power_state, PowerState::Charging);
+
+        let res2 = engine
+            .apply_passive_updates(
+                &[PassiveBatteryUpdate {
+                    stable_id: "hid:3554:fa09:vid_3554&pid_fa09".to_string(),
+                    battery_percent: Some(93),
+                    power_state: PowerState::Discharging,
+                }],
+                &cfg,
+            )
+            .expect("unplug update should flip back to Discharging immediately");
+        assert_eq!(res2.devices[0].power_state, PowerState::Discharging);
+    }
+
+    #[test]
+    fn device_snapshot_order_stays_stable_across_sleep_and_battery_changes() {
+        let mut engine = VoltEngine::new();
+        let cfg = AppConfig::default();
+
+        let mut mouse = RawReading::new(
+            volt_model::DeviceKind::Mouse,
+            ConnectionKind::Dongle24G,
+            "vendor_hid",
+        );
+        mouse.stable_id = "hid:3151:5045:vid_3151&pid_5045".to_string();
+        mouse.name = "2.4G Wireless Mouse".to_string();
+        mouse.battery_percent = Some(96);
+
+        let mut kb = RawReading::new(
+            volt_model::DeviceKind::Keyboard,
+            ConnectionKind::Dongle24G,
+            "vendor_hid",
+        );
+        kb.stable_id = "hid:3554:fa09:vid_3554&pid_fa09".to_string();
+        kb.name = "2.4G Wireless Receiver".to_string();
+        kb.battery_percent = Some(100);
+
+        engine.retained.insert(
+            mouse.stable_id.clone(),
+            CachedDevice {
+                last_raw: mouse.clone(),
+                group_key: "vid_3151&pid_5045".to_string(),
+                last_seen: Instant::now(),
+                is_present_now: true,
+                last_live_pct: Some(96),
+                was_asleep: false,
+                consecutive_rises: 0,
+                inferred_charging_until: None,
+            },
+        );
+        engine.retained.insert(
+            kb.stable_id.clone(),
+            CachedDevice {
+                last_raw: kb.clone(),
+                group_key: "vid_3554&pid_fa09".to_string(),
+                last_seen: Instant::now(),
+                is_present_now: true,
+                last_live_pct: Some(100),
+                was_asleep: false,
+                consecutive_rises: 0,
+                inferred_charging_until: None,
+            },
+        );
+
+        let snap1 = engine.build_snapshots(&cfg, Instant::now());
+        assert_eq!(snap1[0].kind, volt_model::DeviceKind::Mouse);
+        assert_eq!(snap1[1].kind, volt_model::DeviceKind::Keyboard);
+
+        // Mouse enters wireless sleep (Stale) while keyboard stays Online & battery drops below mouse
+        if let Some(m) = engine.retained.get_mut("hid:3151:5045:vid_3151&pid_5045") {
+            m.last_raw.asleep = true;
+            m.last_raw.battery_percent = Some(98);
+        }
+        if let Some(k) = engine.retained.get_mut("hid:3554:fa09:vid_3554&pid_fa09") {
+            k.last_raw.battery_percent = Some(80);
+        }
+
+        let snap2 = engine.build_snapshots(&cfg, Instant::now());
+        assert_eq!(snap2[0].kind, volt_model::DeviceKind::Mouse);
+        assert_eq!(snap2[0].connection_state, ConnectionState::Stale);
+        assert_eq!(snap2[1].kind, volt_model::DeviceKind::Keyboard);
+        assert_eq!(snap2[1].connection_state, ConnectionState::Online);
     }
 }
