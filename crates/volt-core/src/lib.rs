@@ -28,6 +28,6 @@ pub use engine::{PollResult, VoltEngine, format_refresh_label};
 pub use notifications::{NotificationEngine, NotificationEvent, NotificationKind, detect_smart_dnd};
 pub use scheduler::AdaptiveScheduler;
 pub use updater::{
-    CURRENT_VERSION, GITHUB_REPO, UpdateCheckResult, UpdateInfo, check_for_updates,
+    CURRENT_VERSION, GITEE_REPO, GITHUB_REPO, UpdateCheckResult, UpdateInfo, check_for_updates,
     cleanup_old_executable, download_and_install_update,
 };

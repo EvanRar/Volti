@@ -6,7 +6,7 @@
     纯 Rust + Direct2D 打造 · 覆盖鼠标 / 键盘 / 耳机 / 手柄 / 音箱 · 支持 2.4GHz / 蓝牙 / 星闪 / Xbox 等协议 · 静默常驻 <b>0% CPU</b>、<b>0.14 MB</b> 内存、<b>669 KB</b> 单文件即用
   </p>
   <p>
-    <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.1" src="https://img.shields.io/badge/release-v0.2.1-8CA3BE?style=flat-square" /></a>
+    <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.2" src="https://img.shields.io/badge/release-v0.2.2-8CA3BE?style=flat-square" /></a>
     <a href="LICENSE"><img alt="License GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0-007EC6?style=flat-square" /></a>
     <img alt="Platform Windows 10/11 x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-007EC6?style=flat-square" />
     <img alt="Binary 669 KB" src="https://img.shields.io/badge/size-669%20KB-44CC11?style=flat-square" />
@@ -20,8 +20,9 @@
     <a href="README_JA.md">日本語</a>
   </p>
   <p>
-    <a href="https://github.com/EvanRar/Volti/releases/latest"><b>Releases 下载</b></a> ·
-    <a href="site/index.html">交互式介绍网页源码 (site/)</a> ·
+    <a href="https://github.com/EvanRar/Volti/releases/latest"><b>GitHub Releases 下载</b></a> ·
+    <a href="https://gitee.com/Evanr5/Volti/releases"><b>国内镜像下载（Gitee Releases）</b></a> ·
+    <a href="https://evanrar.github.io/Volti/">在线产品官网</a> ·
     <a href="docs/SUPPORTED_DEVICES.md">支持外设清单</a> ·
     <a href="CHANGELOG.md">更新日志</a>
   </p>
@@ -66,9 +67,9 @@
 
 ---
 
-## 实测性能与体积（v0.2.1）
+## 实测性能与体积（v0.2.2）
 
-以下数据均基于 `v0.2.1` Release 产物（`dist/volti.exe`，Windows 11 x64，16 逻辑核心实机测试）真实采样：
+以下数据均基于 Release 产物（`dist/volti.exe`，Windows 11 x64，16 逻辑核心实机测试）真实采样：
 
 | 指标 | 实测数据 | 说明 |
 | --- | --- | --- |
@@ -86,18 +87,18 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/EvanRar/Volti/releases/latest) 选择以下任一方式获取：
+前往 [**GitHub Releases**](https://github.com/EvanRar/Volti/releases/latest) 或 [**国内镜像下载（Gitee Releases）**](https://gitee.com/Evanr5/Volti/releases) 选择以下任一方式获取：
 
-1. **安装版（推荐）**：下载 **`Volti-Setup-v0.2.1-x64.exe`**
+1. **安装版（推荐）**：下载 **`Volti-Setup-v0.2.2-x64.exe`**
    - 安装到 `%LOCALAPPDATA%\Programs\Volti`，**不弹出 UAC 权限框**；
    - 自动优雅关闭旧版本后覆盖升级，用户配置 `%APPDATA%\Volti\config.ini` 完整保留；
    - 支持从「Windows 设置 → 应用 → 已安装的应用」一键干净卸载。
-2. **绿色便携版**：下载 **`Volti-v0.2.1-x64-portable.zip`** 或单个 **`volti.exe`**
+2. **绿色便携版**：下载 **`Volti-v0.2.2-x64-portable.zip`** 或单个 **`volti.exe`**
    - 解压即运行；如需完全便携规则文件，将 `devices.ini` 放在 `volti.exe` 同目录即可。
 
 > **关于 Windows SmartScreen 与内置更新**：
 > - 开源个人项目暂未购买商业 EV 代码签名证书，首次运行新版本时若触发 Windows Defender SmartScreen 提示，可核对 Release 页面附带的 `SHA256SUMS.txt` 校验和，或自行从源码编译。
-> - **内置轻量自更新**：Volti 内置零常驻依赖的 `WinHTTP` 更新器（可在 **设置 → 自动检查更新** 中一键关闭）。触发升级时将从 GitHub Releases 下载新版并强制使用 Windows `BCrypt` 校验 **SHA-256** 后，原子替换本地程序并无感重启。
+> - **内置双源轻量自更新**：Volti 内置零常驻依赖的 `WinHTTP` 更新器（可在 **设置 → 自动检查更新** 中一键关闭），支持 **Gitee / GitHub 双源自动切换**（简体中文系统优先走国内 Gitee 镜像并在异常时自动回退 GitHub），并强制使用 Windows `BCrypt` 校验 **SHA-256** 后原子替换本地程序、无感重启。
 
 ---
 
@@ -114,7 +115,7 @@
 ## 隐私与安全声明
 
 - **零遥测、零统计**：不收集任何设备序列号、使用习惯或系统信息；
-- **只读最小联网**：仅在开启「自动检查更新」或手动点击「检查更新」时，按需加载 `winhttp.dll` 访问 GitHub Releases 公开元数据；
+- **只读最小联网**：仅在开启「自动检查更新」或手动点击「检查更新」时，按需加载 `winhttp.dll` 访问 Gitee Releases / GitHub Releases 公开元数据；
 - **强制 SHA-256 校验**：任何自更新包在替换前必须通过 `SHA256SUMS.txt` 严格校验与 PE 合法性检查。
 
 ---
@@ -129,7 +130,7 @@ crates/
 ├── volt-app/      # volti.exe 正式主程序（内嵌图标、Manifest 与版本信息）
 └── volt-gallery/  # 仅开发用 UI 控件预览沙盒（不随正式版发布）
 assets/            # Volti 品牌标识、多分辨率 volti.ico 与多主题介绍图
-site/              # 交互式双语产品介绍网页（支持直接托管到 Cloudflare Pages / GitHub Pages）
+site/            # 交互式双语产品官网源码（已发布至 https://evanrar.github.io/Volti/）
 installer/         # Inno Setup Per-User 安装脚本
 scripts/           # 图标生成、介绍图渲染、发布编译与一键打包脚本
 ```
@@ -139,7 +140,7 @@ scripts/           # 图标生成、介绍图渲染、发布编译与一键打�
 需要 **Windows 10/11 x64**、**Rust 1.85+ (Edition 2024)** 与 **Visual Studio 2022+ C++ Build Tools**（含 Windows SDK `rc.exe`）；打包安装程序另需 **Inno Setup 6**：
 
 ```powershell
-# 1. 运行全套编译与单元测试（37 项核心/UI/契约测试）
+# 1. 运行全套编译与单元测试（39 项核心/UI/契约测试）
 cargo check --workspace
 cargo test --workspace
 

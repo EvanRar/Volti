@@ -26,7 +26,7 @@
       <div class="nav-actions">
         <button class="chip-btn" id="btnLang" type="button">EN</button>
         <button class="chip-btn" id="btnSiteTheme" type="button" data-i18n="btnThemeDark">浅色网页</button>
-        <a class="btn-primary" href="https://github.com/EvanRar/Volti/releases/latest" target="_blank" rel="noopener" data-i18n="btnRelease">获取 v0.2.1</a>
+        <a class="btn-primary" href="https://github.com/EvanRar/Volti/releases/latest" target="_blank" rel="noopener" data-i18n="btnRelease">获取 v0.2.2</a>
       </div>
     </div>
   </header>
@@ -34,13 +34,14 @@
   <main id="top" class="container">
     <section class="hero">
       <div>
-        <div class="eyebrow" data-i18n="eyebrow">v0.2.1 · Pure Rust + Direct2D · GPL-3.0</div>
+        <div class="eyebrow" data-i18n="eyebrow">v0.2.2 · Pure Rust + Direct2D · GPL-3.0</div>
         <h1 data-i18n-html="heroTitle">静默驻留任务栏的<br><span class="accent">无线外设电量中心</span></h1>
         <p class="hero-sub" data-i18n="heroSub">
           伏微（Volti）专为 Windows 11 原生打造，用于监控无线鼠标、键盘、耳机、手柄、音箱等外设电量，兼容 2.4GHz、蓝牙、星闪、Xbox 与自定义协议；无 Chromium/WebView2 臃肿依赖，常驻仅 0.05–0.14 MB 内存与 0% CPU。
         </p>
         <div class="hero-cta">
           <a class="btn-primary" href="#download" data-i18n="ctaDownload">立即下载 Windows 版</a>
+          <a class="chip-btn" href="https://gitee.com/Evanr5/Volti/releases" target="_blank" rel="noopener" data-i18n="ctaGiteeMirror">国内镜像下载（Gitee）</a>
           <a class="chip-btn" href="https://github.com/EvanRar/Volti" target="_blank" rel="noopener">GitHub · EvanRar/Volti</a>
         </div>
         <div class="hero-meta">
@@ -117,54 +118,63 @@
 
     <section id="protocols" class="section">
       <div class="sec-head">
-        <h2 data-i18n="protoTitle">免驱动直连的无线外设生态</h2>
-        <p data-i18n="protoSub">内建多套原生硬件协议解码与系统标准接口，也支持零重新编译自定义扩充。</p>
+        <h2 data-i18n="protoTitle">支持设备与连接协议</h2>
+        <p data-i18n="protoSub">覆盖常见无线桌面外设品类，并通过标准与私有协议直连读取，支持零重编译扩充。</p>
       </div>
       <div class="proto-grid">
         <div class="proto-card">
-          <h3 data-i18n="p1t">2.4GHz 无线接收器 & 星闪 NearLink</h3>
-          <p data-i18n="p1d">覆盖主流游戏鼠键与接收器私有 HID 协议，原生支持 Logitech HID++、Razer、ROG Omni、RongYuan F7 等协议解析。</p>
+          <h3 data-i18n="p1t">支持设备：鼠标、键盘、耳机、入耳式、手柄、触控笔与音箱</h3>
+          <p data-i18n="p1d">支持 7 类外设自定义矢量图标与多设备独立监控，可自定义名称、隐藏闲置设备或单台置顶。</p>
         </div>
         <div class="proto-card">
-          <h3 data-i18n="p2t">蓝牙 BLE / Classic & AirPods 广播</h3>
-          <p data-i18n="p2d">通过 PnP / GATT 实时追踪蓝牙键鼠与耳机电量，仅当 Apple 音频设备在线时按需开启低功耗邻近广播。</p>
+          <h3 data-i18n="p2t">桌面无线：2.4GHz HID / HID++ 与星闪 NearLink</h3>
+          <p data-i18n="p2d">直读 Logitech HID++、Razer、ROG Omni、RongYuan F7 等接收器协议与星闪设备（含休眠态电量保持）。</p>
         </div>
         <div class="proto-card">
-          <h3 data-i18n="p3t">无线手柄 & --probe 自定义扩展</h3>
-          <p data-i18n="p3d">支持 Xbox One GIP、Xbox 360 XInput 及多款第三方无线手柄；小众外设可通过 --probe 导出报告写入 devices.ini 即刻生效。</p>
+          <h3 data-i18n="p3t">系统无线与扩展：蓝牙 BLE、Xbox 手柄与 devices.ini</h3>
+          <p data-i18n="p3d">兼容蓝牙 PnP/GATT、AirPods 广播、Xbox GIP / XInput；小众外设可通过 --probe 导出报告写入 devices.ini。</p>
         </div>
       </div>
     </section>
 
     <section id="download" class="section">
       <div class="sec-head">
-        <h2 data-i18n="dlTitle">下载 Volti · 伏微 v0.2.1</h2>
-        <p data-i18n="dlSub">无任何捆绑与后台广告进程，静态链接 libvcruntime（不依赖额外 VC++ 运行库）。</p>
+        <h2 data-i18n="dlTitle">下载 Volti · 伏微 v0.2.2</h2>
+        <p data-i18n="dlSub">安装程序内置简体中文与英文自动切换，静态链接 libvcruntime（不依赖额外 VC++ 运行库）。</p>
       </div>
       <div class="dl-grid">
         <div class="dl-card featured">
           <div>
             <h3 data-i18n="dl1t">标准安装程序（推荐）</h3>
-            <div class="dl-size">Volti-Setup-v0.2.1-x64.exe</div>
-            <p class="dl-desc" data-i18n="dl1d">Inno Setup Per-User 安装包，自动配置快捷方式与可选开机自启，无需管理员 UAC 权限。</p>
+            <div class="dl-size">Volti-Setup-v0.2.2-x64.exe</div>
+            <p class="dl-desc" data-i18n="dl1d">Inno Setup Per-User 双语安装包，自动配置快捷方式与可选开机自启，无需管理员 UAC 权限。</p>
           </div>
-          <a class="btn-primary" href="https://github.com/EvanRar/Volti/releases/latest" target="_blank" rel="noopener" data-i18n="dlBtn">前往 Release 下载</a>
+          <div class="dl-actions">
+            <a class="btn-primary" href="https://github.com/EvanRar/Volti/releases/latest" target="_blank" rel="noopener" data-i18n="dlBtn">GitHub Releases</a>
+            <a class="chip-btn" href="https://gitee.com/Evanr5/Volti/releases" target="_blank" rel="noopener" data-i18n="dlBtnMirror">国内镜像（Gitee）</a>
+          </div>
         </div>
         <div class="dl-card">
           <div>
             <h3 data-i18n="dl2t">便携版单文件 EXE</h3>
             <div class="dl-size">volti.exe · 669 KB</div>
-            <p class="dl-desc" data-i18n="dl2d">零依赖单个可执行文件，解压即运行，搭配内置 WinHTTP 更新器与 SHA-256 校验。</p>
+            <p class="dl-desc" data-i18n="dl2d">零依赖单个可执行文件，解压即运行，内置 Gitee / GitHub 双源自动更新与 SHA-256 校验。</p>
           </div>
-          <a class="chip-btn" href="https://github.com/EvanRar/Volti/releases/latest" target="_blank" rel="noopener" data-i18n="dlBtn2">获取单文件 / ZIP</a>
+          <div class="dl-actions">
+            <a class="chip-btn" href="https://github.com/EvanRar/Volti/releases/latest" target="_blank" rel="noopener" data-i18n="dlBtn2">GitHub 单文件 / ZIP</a>
+            <a class="chip-btn" href="https://gitee.com/Evanr5/Volti/releases" target="_blank" rel="noopener" data-i18n="dlBtnMirror">国内镜像（Gitee）</a>
+          </div>
         </div>
         <div class="dl-card">
           <div>
             <h3 data-i18n="dl3t">SHA-256 校验与开源源码</h3>
             <div class="dl-size">GPL-3.0-or-later · SHA256SUMS.txt</div>
-            <p class="dl-desc" data-i18n="dl3d">所有构件由 GitHub Actions 自动编译附带校验文件，可在设置页直接点击检查并升级。</p>
+            <p class="dl-desc" data-i18n="dl3d">所有构件附带 SHA256SUMS.txt 校验文件，GitHub 与 Gitee 双仓同步开源，支持一键检查升级。</p>
           </div>
-          <a class="chip-btn" href="https://github.com/EvanRar/Volti" target="_blank" rel="noopener" data-i18n="dlBtn3">查看源码与校验</a>
+          <div class="dl-actions">
+            <a class="chip-btn" href="https://github.com/EvanRar/Volti" target="_blank" rel="noopener" data-i18n="dlBtn3">GitHub 源码与校验</a>
+            <a class="chip-btn" href="https://gitee.com/Evanr5/Volti" target="_blank" rel="noopener" data-i18n="dlBtn3Mirror">Gitee 镜像仓库</a>
+          </div>
         </div>
       </div>
     </section>
