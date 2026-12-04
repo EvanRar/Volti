@@ -3,14 +3,14 @@ const I18N = {
     brandNav: "Volti · 伏微",
     navThemes: "多主题展示",
     navFeatures: "细节设计",
-    navProtocols: "外设支持",
+    navProtocols: "设备与协议",
     navDownload: "下载安装",
     btnThemeDark: "浅色网页",
     btnThemeLight: "深色网页",
     btnRelease: "获取 v0.2.1",
     eyebrow: "v0.2.1 · Pure Rust + Direct2D · GPL-3.0",
     heroTitle: '静默驻留任务栏的<br><span class="accent">无线外设电量中心</span>',
-    heroSub: "伏微（Volti）专为 Windows 11 原生打造。无 Chromium、无 WebView2、无常驻后端服务——开机冷启仅 85 ms，静默常驻仅 0.05–0.14 MB 私有工作集、0.0000% CPU，随时一眼掌握所有无线外设剩余电量。",
+    heroSub: "伏微（Volti）专为 Windows 11 原生打造，面向无线鼠标、键盘、耳机、手柄、音箱等设备，全面兼容 2.4GHz、蓝牙、星闪、Xbox 与自定义协议；无 Chromium/WebView2 依赖，常驻仅 0.05–0.14 MB 内存与 0% CPU。",
     ctaDownload: "立即下载 Windows 版",
     mCpu: "空闲 CPU 占用",
     mRam: "常驻私有工作集",
@@ -31,22 +31,22 @@ const I18N = {
     themesSub: "无论偏好深色沉稳或浅色通透，Volti 都能原生融于你的 Windows 11 桌面与壁纸风格。",
     bentoTitle: "轻巧之外，把高频交互做到顺手",
     bentoSub: "无弹窗原位中文输入法重命名、三级毛玻璃右键菜单、游戏全屏智能免打扰与硬件抓包扩展。",
-    protoTitle: "免驱动直连的无线外设生态",
-    protoSub: "内建多套原生硬件协议解码与系统标准接口，也支持零重新编译自定义扩充。",
-    p1t: "2.4GHz 无线接收器 & 星闪 NearLink",
-    p1d: "覆盖主流游戏鼠键与接收器私有 HID 协议，原生支持 Logitech HID++、Razer、ROG Omni、RongYuan F7 等协议解析。",
-    p2t: "蓝牙 BLE / Classic & AirPods 广播",
-    p2d: "通过 PnP / GATT 实时追踪蓝牙键鼠与耳机电量，仅当 Apple 音频设备在线时按需开启低功耗邻近广播。",
-    p3t: "无线手柄 & --probe 自定义扩展",
-    p3d: "支持 Xbox One GIP、Xbox 360 XInput 及多款第三方无线手柄；小众外设可通过 --probe 导出报告写入 devices.ini 即刻生效。",
+    protoTitle: "支持设备与连接协议",
+    protoSub: "覆盖常见无线桌面外设品类，并通过标准与私有协议直连读取，支持零重编译扩充。",
+    p1t: "支持设备：鼠标、键盘、耳机、入耳式、手柄、触控笔与音箱",
+    p1d: "支持 7 类外设自定义矢量图标与多设备独立监控，可自定义名称、隐藏闲置设备或单台置顶。",
+    p2t: "桌面无线：2.4GHz HID / HID++ 与星闪 NearLink",
+    p2d: "直读 Logitech HID++、Razer、ROG Omni、RongYuan F7 等接收器协议与星闪设备（含休眠态电量保持）。",
+    p3t: "系统无线与扩展：蓝牙 BLE、Xbox 手柄与 devices.ini",
+    p3d: "兼容蓝牙 PnP/GATT、AirPods 广播、Xbox GIP / XInput；小众外设可通过 --probe 导出报告写入 devices.ini。",
     dlTitle: "下载 Volti · 伏微 v0.2.1",
-    dlSub: "无任何捆绑与后台广告进程，静态链接 libvcruntime（不依赖额外 VC++ 运行库）。",
+    dlSub: "安装程序内置简体中文与英文自动切换，静态链接 libvcruntime（不依赖额外 VC++ 运行库）。",
     dl1t: "标准安装程序（推荐）",
-    dl1d: "Inno Setup Per-User 安装包，自动配置快捷方式与可选开机自启，无需管理员 UAC 权限。",
+    dl1d: "Inno Setup Per-User 双语安装包，自动配置快捷方式与可选开机自启，无需管理员 UAC 权限。",
     dl2t: "便携版单文件 EXE",
-    dl2d: "零依赖单个可执行文件，解压即运行，搭配内置 WinHTTP 更新器与 SHA-256 校验。",
+    dl2d: "零依赖单个可执行文件（669 KB），解压即运行，搭配内置 WinHTTP 更新器与 SHA-256 校验。",
     dl3t: "SHA-256 校验与开源源码",
-    dl3d: "所有构件由 GitHub Actions 自动编译附带校验文件，可在设置页直接点击检查并升级。",
+    dl3d: "所有构件附带 SHA256SUMS.txt 校验文件，仓库已公开，支持设置页一键检查升级。",
     dlBtn: "前往 Release 下载",
     dlBtn2: "获取单文件 / ZIP",
     dlBtn3: "查看源码与校验",
@@ -56,14 +56,14 @@ const I18N = {
     brandNav: "Volti",
     navThemes: "Themes",
     navFeatures: "Details",
-    navProtocols: "Protocols",
+    navProtocols: "Devices & Protocols",
     navDownload: "Download",
     btnThemeDark: "Light Page",
     btnThemeLight: "Dark Page",
     btnRelease: "Get v0.2.1",
     eyebrow: "v0.2.1 · Pure Rust + Direct2D · GPL-3.0",
     heroTitle: 'Wireless Peripheral Battery,<br><span class="accent">Native to Windows 11.</span>',
-    heroSub: "Volti is crafted in pure Rust + Direct2D with zero Chromium, WebView2, or background service bloat. Launches in 30–85 ms, idles at 0.05–0.14 MB Private WS with 0.0000% CPU, and keeps every wireless device visible at a glance.",
+    heroSub: "Volti is built in pure Rust + Direct2D for wireless mice, keyboards, headsets, gamepads, and speakers across 2.4GHz HID, Bluetooth BLE, NearLink, Xbox & custom INI rules — idling at 0.05–0.14 MB RAM and 0% CPU.",
     ctaDownload: "Download for Windows",
     mCpu: "Idle CPU Usage",
     mRam: "Idle Private WS",
@@ -84,22 +84,22 @@ const I18N = {
     themesSub: "Whether dark glass, light mica, or crisp solid surface, Volti blends right into your Windows 11 desktop.",
     bentoTitle: "Tiny Footprint, Refined Daily Workflow",
     bentoSub: "Borderless inline IME rename, 3-level Acrylic menu, Smart Fullscreen DND, and --probe diagnostics.",
-    protoTitle: "Driver-Free Wireless Hardware Coverage",
-    protoSub: "Direct HID & OS telemetry without heavy vendor suites, extensible via plain INI rules.",
-    p1t: "2.4GHz Wireless Dongles & NearLink",
-    p1d: "Built-in protocol decoding for Logitech HID++, Razer, ROG Omni, RongYuan F7, and multi-vendor wireless mice/keyboards.",
-    p2t: "Bluetooth BLE / Classic & AirPods Proximity",
-    p2d: "Live PnP and GATT battery telemetry with on-demand BLE advertisement watching only when Apple audio devices are active.",
-    p3t: "Gamepads & --probe + devices.ini Rules",
-    p3d: "Supports Xbox One GIP, Xbox 360 XInput, and third-party controllers — plus zero-recompile INI rules generated from --probe.",
+    protoTitle: "Supported Devices & Protocols",
+    protoSub: "Covers desktop & gaming peripherals via native HID/OS telemetry plus zero-recompile INI rules.",
+    p1t: "Supported Devices: Mice, Keyboards, Headsets, Earbuds, Gamepads, Styluses & Speakers",
+    p1d: "Customize each peripheral with 7 vector icons, inline renaming, visibility toggles, and per-device alerts.",
+    p2t: "2.4GHz Wireless & NearLink Protocols",
+    p2d: "Built-in decoding for Logitech HID++, Razer, ROG Omni, RongYuan F7 (with sleep retention), and NearLink dongles.",
+    p3t: "Bluetooth BLE, Xbox Controllers & --probe INI Rules",
+    p3d: "Live Bluetooth PnP/GATT, AirPods proximity, Xbox GIP / XInput, and custom devices.ini rules from --probe.",
     dlTitle: "Download Volti v0.2.1",
-    dlSub: "Zero telemetry or bundled bloat; static libvcruntime with zero VC++ redistributable needed.",
+    dlSub: "Auto-localized EN/ZH installer with static libvcruntime (zero VC++ redistributable needed).",
     dl1t: "Windows Installer (Recommended)",
     dl1d: "Per-user Inno Setup installer with optional silent autostart and no UAC administrator prompt.",
     dl2t: "Portable Standalone EXE",
     dl2d: "Single 669 KB executable with built-in WinHTTP self-updater and strict SHA-256 verification.",
     dl3t: "SHA-256 Sums & Source Code",
-    dl3d: "Reproducible CI builds with SHA256SUMS.txt so every update or manual download is verifiable.",
+    dl3d: "Public GitHub Releases with SHA256SUMS.txt for reproducible verification and one-click upgrades.",
     dlBtn: "Download from Releases",
     dlBtn2: "Get EXE / Portable ZIP",
     dlBtn3: "View Source & Checksums",
@@ -108,11 +108,18 @@ const I18N = {
 };
 
 const DEVICES = [
-  { id: "mouse", name: "ROG Gladius III AimPoint", pct: 95, charging: false, connZh: "2.4GHz · 剩余约 34 小时 · RongYuan F7", connEn: "2.4GHz · ~34h left · RongYuan F7", color: "#A78BFA" },
-  { id: "kb", name: "Keychron Q1 Pro 2.4G", pct: 78, charging: false, connZh: "2.4GHz · 剩余约 5 天 · Logitech HID++", connEn: "2.4GHz · ~5d left · Logitech HID++", color: "#A78BFA" },
-  { id: "headset", name: "HyperX Cloud III Wireless", pct: 42, charging: true, connZh: "蓝牙 · 正在充电 ⚡ · Bluetooth GATT", connEn: "Bluetooth · Charging ⚡ · Bluetooth GATT", color: "#60A5FA" },
-  { id: "pad", name: "GameSir-G7 Pro", pct: 86, charging: false, connZh: "Xbox One · 正在估算 · GameSir GIP", connEn: "Xbox One · Estimating · GameSir GIP", color: "#A78BFA" }
+  { id: "mouse", icon: "mouse", name: "ROG Gladius III AimPoint", pct: 95, charging: false, subZh: "2.4GHz · 剩余约 34 小时 · 正常", subEn: "2.4GHz · ~34h left · Normal", proto: "RongYuan F7 · 3151:5045", footZh: "刷新 自适应 · 低电 20%", footEn: "Poll Adaptive · Low 20%" },
+  { id: "kb", icon: "kb", name: "Keychron Q1 Pro 2.4G", pct: 78, charging: false, subZh: "2.4GHz · 剩余约 5 天 · 正常", subEn: "2.4GHz · ~5d left · Normal", proto: "Logitech HID++ · 046D:C548", footZh: "刷新 自适应 · 低电 20%", footEn: "Poll Adaptive · Low 20%" },
+  { id: "headset", icon: "headset", name: "HyperX Cloud III Wireless", pct: 42, charging: true, subZh: "蓝牙 · 充电中", subEn: "Bluetooth · Charging", proto: "Bluetooth GATT · 03F0:098D", footZh: "刷新 自适应 · 低电 15%", footEn: "Poll Adaptive · Low 15%" },
+  { id: "pad", icon: "pad", name: "GameSir-G7 Pro", pct: 86, charging: false, subZh: "Xbox One · 正在估算 · 正常", subEn: "Xbox One · Estimating · Normal", proto: "GameSir GIP · 3537:1022", footZh: "刷新 自适应 · 低电 20%", footEn: "Poll Adaptive · Low 20%" }
 ];
+
+function devIconSvg(kind, size = 17) {
+  if (kind === "kb") return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"><rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M7 10h.01M10.5 10h.01M14 10h.01M17 10h.01M7 14h10"/></svg>`;
+  if (kind === "headset") return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"><path d="M4.5 14v-2a7.5 7.5 0 0 1 15 0v2"/><rect x="3.5" y="13" width="3.5" height="6.5" rx="1.6"/><rect x="17" y="13" width="3.5" height="6.5" rx="1.6"/></svg>`;
+  if (kind === "pad") return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"><rect x="3.5" y="7" width="17" height="10" rx="5"/><path d="M8.5 10.5v3M7 12h3M15.2 11.2h.01M17.2 13h.01"/></svg>`;
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"><rect x="6.5" y="3.5" width="11" height="17" rx="5.5"/><path d="M12 7v3.5"/></svg>`;
+}
 
 let lang = "zh";
 let siteTheme = "dark";
@@ -146,17 +153,17 @@ function applyI18n() {
 function renderTrayPreview() {
   const host = document.getElementById("simTrayPreview");
   const isLight = simSurface.startsWith("light");
-  const fg = isLight ? "#131924" : "#F8FAFC";
-  const dot = isLight ? "#4E73A6" : "#94B4D6";
-  const green = isLight ? "#059669" : "#6EE7B7";
+  const fg = isLight ? "#1B1C1F" : "#F3F4F6";
+  const dot = isLight ? "#4F729E" : "#8CA3BE";
+  const green = isLight ? "#169C54" : "#2ECC71";
   if (simTray === "brand") {
     host.innerHTML = `<svg width="16" height="16" viewBox="0 0 64 64" fill="none"><path d="M16 17L30.5 48.5C31.3 50.2 33.7 50.2 34.5 48.5L43 29.8" stroke="${fg}" stroke-width="5.2" stroke-linecap="round"/><circle cx="48.5" cy="17.5" r="5.2" fill="${dot}"/></svg>`;
   } else if (simTray === "ring") {
-    host.innerHTML = `<svg width="16" height="16" viewBox="0 0 28 28"><circle cx="14" cy="14" r="10" stroke="rgba(128,142,165,0.3)" stroke-width="3" fill="none"/><circle cx="14" cy="14" r="10" stroke="${green}" stroke-width="3" stroke-dasharray="54 63" stroke-linecap="round" fill="none" transform="rotate(-90 14 14)"/></svg>`;
+    host.innerHTML = `<svg width="16" height="16" viewBox="0 0 28 28"><circle cx="14" cy="14" r="11" stroke="rgba(128,142,165,0.28)" stroke-width="2.8" fill="none"/><circle cx="14" cy="14" r="11" stroke="${green}" stroke-width="2.8" stroke-dasharray="60 70" stroke-linecap="round" fill="none" transform="rotate(-90 14 14)"/><rect x="10.2" y="8" width="7.6" height="12" rx="3.8" stroke="${fg}" stroke-width="1.5" fill="none"/></svg>`;
   } else if (simTray === "fill") {
-    host.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24"><rect x="7" y="4" width="10" height="16" rx="5" stroke="${fg}" stroke-width="1.8" fill="none"/><rect x="8.5" y="10" width="7" height="8.5" rx="3.5" fill="${green}"/></svg>`;
+    host.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24"><rect x="7" y="4" width="10" height="16" rx="5" fill="rgba(128,142,165,0.35)"/><rect x="7" y="9" width="10" height="11" rx="5" fill="${green}"/></svg>`;
   } else {
-    host.innerHTML = `<span class="tnum" style="font-weight:800;color:${green};">95</span>`;
+    host.innerHTML = `<span class="tnum" style="font-weight:800;color:${fg};">95</span>`;
   }
 }
 
@@ -168,6 +175,10 @@ function renderFlyout() {
   flyout.setAttribute("data-surface", simSurface);
   document.getElementById("simWrap").setAttribute("data-sim-surface", simSurface);
 
+  const isLight = simSurface.startsWith("light");
+  const chgColor = isLight ? "#1E824C" : "#6DD59C";
+  const accentColor = isLight ? "#4E73A6" : "#A78BFA";
+
   if (detailId) {
     const dev = DEVICES.find((d) => d.id === detailId) || DEVICES[0];
     titleText.textContent = lang === "zh" ? "← 设备详情" : "← Device Detail";
@@ -176,15 +187,21 @@ function renderFlyout() {
     body.innerHTML = `
       <div class="wf-row" style="cursor:default;">
         <div class="wf-row-top">
-          <div class="wf-row-name">${dev.name}</div>
-          <div class="tnum" style="font-weight:700;color:${dev.color};">${dev.pct}%${dev.charging ? " ⚡" : ""}</div>
+          <div>
+            <div style="font-size:10.5px;opacity:0.65;">${lang === "zh" ? "设备名称" : "Device Name"} · ${dev.proto}</div>
+            <div class="wf-row-name" style="margin-top:4px;">${dev.name}</div>
+          </div>
+          <div class="tnum" style="font-weight:700;color:${dev.charging ? chgColor : accentColor};">${dev.pct}%${dev.charging ? " ⚡" : ""}</div>
         </div>
-        <div class="wf-row-sub">${lang === "zh" ? dev.connZh : dev.connEn}</div>
       </div>
       <div class="wf-row" style="cursor:default;">
         <div class="wf-row-top">
-          <span style="font-size:12.5px;opacity:0.85;">${lang === "zh" ? "刷新策略" : "Polling Policy"}</span>
-          <span style="font-size:12px;font-weight:600;color:${dev.color};">${lang === "zh" ? "自适应 · 30秒 · 2分 · 5分" : "Adaptive · 30s · 2m · 5m"}</span>
+          <span style="font-size:12px;opacity:0.85;">${lang === "zh" ? "刷新策略" : "Polling Policy"}</span>
+          <span style="font-size:11.5px;font-weight:600;color:${accentColor};">${lang === "zh" ? "自适应 · 30秒 · 2分 · 5分" : "Adaptive · 30s · 2m · 5m"}</span>
+        </div>
+        <div class="wf-row-top" style="margin-top:8px;">
+          <span style="font-size:12px;opacity:0.85;">${lang === "zh" ? "低电提醒" : "Low Alert"}</span>
+          <span style="font-size:11.5px;font-weight:600;opacity:0.85;">${lang === "zh" ? "关闭 · 15% · 20% · 30%" : "Off · 15% · 20% · 30%"}</span>
         </div>
       </div>
       <div class="wf-row" id="btnBackOverview" style="text-align:center;font-weight:600;font-size:12.5px;">
@@ -202,31 +219,47 @@ function renderFlyout() {
   modeSeg.style.display = "inline-flex";
 
   body.innerHTML = DEVICES.map((d) => {
-    const fillBg = d.charging
-      ? "linear-gradient(90deg, #2563EB, #60A5FA)"
-      : simSurface.startsWith("light")
-        ? "linear-gradient(90deg, #4E73A6, #7CA1D4)"
-        : "linear-gradient(90deg, #8B5CF6, #C084FC)";
+    const fillBg = d.charging ? chgColor : accentColor;
+    const pctCol = d.charging ? chgColor : "inherit";
     if (simMode === "compact") {
       return `
         <div class="wf-row" data-dev="${d.id}">
           <div class="wf-compact-row">
-            <div class="wf-row-name">${d.name}</div>
-            <div style="display:flex;align-items:center;gap:10px;">
+            <div class="wf-row-name">${devIconSvg(d.icon, 16)} <span>${d.name}</span></div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              ${d.charging ? `<span style="color:${chgColor};font-size:11px;">⚡</span>` : ""}
               <div class="wf-track wf-compact-bar"><div class="wf-fill" style="width:${d.pct}%;background:${fillBg};"></div></div>
-              <div class="tnum" style="font-weight:700;font-size:13px;min-width:44px;text-align:right;">${d.pct}%${d.charging ? "⚡" : ""}</div>
+              <div class="tnum" style="font-weight:700;font-size:13px;min-width:36px;text-align:right;color:${pctCol};">${d.pct}%</div>
+              <span class="wf-chev">›</span>
             </div>
           </div>
         </div>`;
     }
     return `
       <div class="wf-row" data-dev="${d.id}">
-        <div class="wf-row-top">
-          <div class="wf-row-name">${d.name}</div>
-          <div class="tnum" style="font-weight:700;font-size:13.5px;">${d.pct}%${d.charging ? " ⚡" : ""}</div>
+        <div class="wf-pro-top">
+          <div class="wf-row-name" style="min-width:0;">
+            ${devIconSvg(d.icon, 18)}
+            <div>
+              <div style="white-space:nowrap;">${d.name}</div>
+              <div class="wf-row-sub">${lang === "zh" ? d.subZh : d.subEn}</div>
+            </div>
+          </div>
+          <div class="wf-pro-r">
+            <div class="wf-pro-col">
+              <div style="display:flex;align-items:center;gap:5px;">
+                ${d.charging ? `<span class="wf-chg-pill">⚡ ${lang === "zh" ? "充电中" : "Chg"}</span>` : ""}
+                <span class="tnum" style="font-weight:700;font-size:13.5px;color:${pctCol};">${d.pct}%</span>
+              </div>
+              <div class="wf-track"><div class="wf-fill" style="width:${d.pct}%;background:${fillBg};"></div></div>
+            </div>
+            <span class="wf-chev">›</span>
+          </div>
         </div>
-        <div class="wf-row-sub">${lang === "zh" ? d.connZh : d.connEn}</div>
-        <div class="wf-track"><div class="wf-fill" style="width:${d.pct}%;background:${fillBg};"></div></div>
+        <div class="wf-pro-foot">
+          <span>${d.proto}</span>
+          <span>${lang === "zh" ? d.footZh : d.footEn}</span>
+        </div>
       </div>`;
   }).join("");
 

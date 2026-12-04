@@ -3,7 +3,7 @@
   <h1>Volti</h1>
   <p>
     <strong>Windows 11 向け超軽量ネイティブ周辺機器バッテリーモニター</strong><br />
-    Pure Rust + Direct2D 製 · 2.4GHz / Bluetooth / NearLink / ゲームパッド対応 · 待機時 <b>0% CPU</b>・<b>~0.14 MB RAM</b>・<b>669 KB</b> 単一実行ファイル
+    Pure Rust + Direct2D 製 · マウス / キーボード / ヘッドセット / ゲームパッド対応 · 2.4GHz / Bluetooth / NearLink / Xbox · 待機時 <b>0% CPU</b>・<b>~0.14 MB RAM</b>・<b>669 KB</b> 単一実行ファイル
   </p>
   <p>
     <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.1" src="https://img.shields.io/badge/release-v0.2.1-8CA3BE?style=flat-square" /></a>

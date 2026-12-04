@@ -3,7 +3,7 @@
   <h1>Volti · 伏微</h1>
   <p>
     <strong>Windows 11 原生輕量無線周邊電量監控工具</strong><br />
-    純 Rust + Direct2D 打造 · 2.4GHz / 藍牙 / 星閃 / 無線手把一處掌握 · 靜默常駐 <b>0% CPU</b>、<b>0.14 MB</b> 記憶體、<b>669 KB</b> 單檔即用
+    純 Rust + Direct2D 打造 · 支援滑鼠 / 鍵盤 / 耳機 / 手把 / 喇叭等裝置 · 相容 2.4GHz / 藍牙 / 星閃 / Xbox 等協定 · 靜默常駐 <b>0% CPU</b>、<b>0.14 MB</b> 記憶體、<b>669 KB</b> 單檔即用
   </p>
   <p>
     <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.1" src="https://img.shields.io/badge/release-v0.2.1-8CA3BE?style=flat-square" /></a>

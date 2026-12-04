@@ -132,27 +132,32 @@ pub fn draw_widget_style(
             }
         }
         WidgetStyle::Array => {
-            let slot_w = 40.0;
+            let slot_w = 38.0;
             let gap = 10.0;
             let mut x = r.x;
-            for dev in visible {
-                let icon_rect = RectF::new(x + (slot_w - 15.0) * 0.5, r.y + 2.0, 15.0, 15.0);
-                draw_device_outline_icon(canvas, icon_rect, dev.kind, theme.text_primary, 1.35);
-                if dev.power_state == PowerState::Charging {
-                    draw_charging_corner_badge(
-                        canvas,
-                        theme,
-                        dev,
-                        PointF::new(icon_rect.right() - 1.0, icon_rect.bottom() - 1.0),
-                        4.0,
+            for (idx, dev) in visible.into_iter().enumerate() {
+                if idx > 0 {
+                    let div_x = x - gap * 0.5;
+                    let div_pad = ((r.height - 14.0) * 0.5).max(4.0);
+                    canvas.draw_line_snapped(
+                        PointF::new(div_x, r.y + div_pad),
+                        PointF::new(div_x, r.bottom() - div_pad),
+                        1.0,
+                        dpi,
+                        theme.divider,
                     );
                 }
                 let text = dev.battery.format_short(false);
-                let txt_rect = RectF::new(x, r.y + 18.0, slot_w, (r.height - 18.0).max(16.0));
                 let col = if dev.connection_state == volt_model::ConnectionState::Offline {
                     theme.status_offline
                 } else {
                     theme.battery_vibrant_color(dev)
+                };
+                let charging = dev.power_state == PowerState::Charging;
+                let txt_rect = if charging {
+                    RectF::new(x, r.y, slot_w - 9.0, r.height)
+                } else {
+                    RectF::new(x, r.y, slot_w, r.height)
                 };
                 canvas.draw_text(
                     &text,
@@ -164,6 +169,15 @@ pub fn draw_widget_style(
                     true,
                     false,
                 );
+                if charging {
+                    draw_glyph(
+                        canvas,
+                        RectF::new(x + slot_w - 9.5, r.y + (r.height - 9.5) * 0.5, 9.5, 9.5),
+                        GlyphKind::ChargingBolt,
+                        col,
+                        1.2,
+                    );
+                }
                 x += slot_w + gap;
             }
         }
