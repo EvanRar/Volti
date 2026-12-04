@@ -100,11 +100,21 @@ fn parse_hex12_bounded(bytes: &[u8], start: usize) -> Option<String> {
 
 fn clean_bt_name(raw: &str) -> String {
     let mut s = raw.trim().to_string();
-    for suffix in [" Hands-Free AG Audio", " Hands-Free", " 免提音频", " 免提"] {
-        if s.len() >= suffix.len() && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix) {
-            s.truncate(s.len() - suffix.len());
-        } else if s.ends_with(suffix) {
-            s.truncate(s.len() - suffix.len());
+    loop {
+        let mut stripped = false;
+        for suffix in [" Hands-Free AG Audio", " Hands-Free", " 免提音频", " 免提"] {
+            if let Some(cut) = s.len().checked_sub(suffix.len())
+                && s.is_char_boundary(cut)
+                && (s[cut..].eq_ignore_ascii_case(suffix) || s[cut..] == *suffix)
+            {
+                s.truncate(cut);
+                let trimmed_len = s.trim_end().len();
+                s.truncate(trimmed_len);
+                stripped = true;
+            }
+        }
+        if !stripped {
+            break;
         }
     }
     s.trim().to_string()
@@ -727,5 +737,16 @@ mod tests {
         // AirPods Pro 2 (0x2014): left 80% (8), right 60% (6), charging left (bit 0 of high nibble)
         let pkt = [0x07, 0x19, 0x01, 0x14, 0x20, 0x20, 0x68, 0x19];
         assert_eq!(parse_airpods_ble_payload(&pkt), Some((0x2014, 60, true)));
+    }
+
+    #[test]
+    fn clean_bt_name_handles_multibyte_chinese_without_panic() {
+        assert_eq!(clean_bt_name("蓝牙耳机"), "蓝牙耳机");
+        assert_eq!(clean_bt_name("蓝牙"), "蓝牙");
+        assert_eq!(clean_bt_name("小度蓝牙耳机 Hands-Free"), "小度蓝牙耳机");
+        assert_eq!(clean_bt_name("华为 FreeBuds Pro 免提音频"), "华为 FreeBuds Pro");
+        assert_eq!(clean_bt_name("漫步者耳机 hands-free ag audio"), "漫步者耳机");
+        assert_eq!(clean_bt_name("中"), "中");
+        assert_eq!(clean_bt_name(""), "");
     }
 }

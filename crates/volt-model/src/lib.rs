@@ -409,12 +409,12 @@ impl RefreshPolicy {
             Self::Seconds(s) => Some(s.max(5)),
             Self::Adaptive => {
                 if dev.power_state == PowerState::Charging {
-                    return Some(45);
+                    return Some(15);
                 }
                 match dev.battery {
                     BatteryLevel::Known(p) if p <= dev.urgent_threshold.max(5) => Some(15),
-                    BatteryLevel::Known(p) if p <= dev.low_threshold => Some(30),
-                    _ => Some(90),
+                    BatteryLevel::Known(p) if p <= dev.low_threshold => Some(20),
+                    _ => Some(30),
                 }
             }
         }
@@ -616,16 +616,16 @@ mod tests {
     #[test]
     fn adaptive_refresh_policy_scales_by_battery_and_state() {
         let normal = sample_device(BatteryLevel::Known(86), PowerState::Discharging, ConnectionState::Online);
-        assert_eq!(RefreshPolicy::Adaptive.effective_seconds(&normal), Some(90));
+        assert_eq!(RefreshPolicy::Adaptive.effective_seconds(&normal), Some(30));
 
         let low = sample_device(BatteryLevel::Known(18), PowerState::Discharging, ConnectionState::Online);
-        assert_eq!(RefreshPolicy::Adaptive.effective_seconds(&low), Some(30));
+        assert_eq!(RefreshPolicy::Adaptive.effective_seconds(&low), Some(20));
 
         let urgent = sample_device(BatteryLevel::Known(4), PowerState::Discharging, ConnectionState::Online);
         assert_eq!(RefreshPolicy::Adaptive.effective_seconds(&urgent), Some(15));
 
         let charging = sample_device(BatteryLevel::Known(60), PowerState::Charging, ConnectionState::Online);
-        assert_eq!(RefreshPolicy::Adaptive.effective_seconds(&charging), Some(45));
+        assert_eq!(RefreshPolicy::Adaptive.effective_seconds(&charging), Some(15));
 
         let offline = sample_device(BatteryLevel::Known(60), PowerState::Discharging, ConnectionState::Offline);
         assert_eq!(RefreshPolicy::Adaptive.effective_seconds(&offline), None);

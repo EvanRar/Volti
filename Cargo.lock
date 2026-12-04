@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "volt-app"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "volt-core",
  "volt-model",
@@ -14,7 +14,7 @@ dependencies = [
 
 [[package]]
 name = "volt-core"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "volt-model",
  "windows",
@@ -22,7 +22,7 @@ dependencies = [
 
 [[package]]
 name = "volt-gallery"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "volt-model",
  "volt-ui",
@@ -31,11 +31,11 @@ dependencies = [
 
 [[package]]
 name = "volt-model"
-version = "0.2.3"
+version = "0.2.4"
 
 [[package]]
 name = "volt-ui"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "volt-model",
  "windows",
