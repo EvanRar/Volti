@@ -520,6 +520,7 @@ html[data-site-theme="light"] .navbar {
 .dl-card h3 { font-size: 17px; font-weight: 700; }
 .dl-size { font-size: 13px; font-weight: 600; color: var(--accent-steel); margin-top: 4px; }
 .dl-desc { font-size: 13.5px; color: var(--text-muted); margin-top: 8px; }
+.dl-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 .footer {
   border-top: 1px solid var(--border);

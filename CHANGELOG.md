@@ -3,6 +3,17 @@
 All notable changes to **Volti · 伏微** are documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-04
+
+### Added
+- **Dual-Source Self-Updater (`Gitee / GitHub` Auto-Fallback)**: Upgraded `volt-core::updater` to automatically switch between Gitee Releases (`Evanr5/Volti`) and GitHub Releases (`EvanRar/Volti`) — preferring Gitee first on Simplified Chinese Windows locales and falling back transparently across mirrors for both metadata and binary downloads, while always enforcing `BCrypt` SHA-256 verification against `SHA256SUMS.txt`.
+- **Automated Gitee Releases Mirroring**: Added `scripts/sync-gitee-release.ps1` and wired it into `.github/workflows/release.yml` so every tagged release mirrors source/tags and publishes all 4 Windows artifacts directly to [Gitee Releases](https://gitee.com/Evanr5/Volti/releases).
+- **Live Product Website & Mirror Download Links**: Enabled GitHub Pages at `https://evanrar.github.io/Volti/` and added direct China Mirror (Gitee Releases) download links across all READMEs and `site/`.
+
+### Fixed
+- **Asset JSON Key-Ordering Compatibility**: Replaced offset-window asset matching in `extract_asset_url` with a brace-depth JSON object scanner that resolves asset URLs regardless of field order (fixing Gitee API v5 responses where `browser_download_url` precedes `name`) and ignores nested `uploader` objects.
+- **Broken Static Doc Links**: Replaced repository-relative `site/index.html` links in READMEs with the live hosted product website URL.
+
 ## [0.2.1] - 2026-12-04
 
 ### Added

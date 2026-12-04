@@ -1,4 +1,5 @@
-//! Zero-static-import GitHub Releases self-updater (`winhttp.dll` + `bcrypt.dll` loaded on demand).
+//! Zero-static-import dual-source Releases self-updater (`winhttp.dll` + `bcrypt.dll` loaded on demand).
+//! Automatically switches between Gitee Releases and GitHub Releases with mandatory SHA-256 verification.
 //! Keeps `volti.exe` completely free of static network/TLS/crypto DLL imports when idle.
 
 use core::ffi::c_void;
@@ -9,7 +10,18 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::core::{PCSTR, PCWSTR, s, w};
 
 pub const GITHUB_REPO: &str = "EvanRar/Volti";
+pub const GITEE_REPO: &str = "Evanr5/Volti";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetUserDefaultUILanguage() -> u16;
+}
+
+fn prefer_gitee_primary() -> bool {
+    // Primary language ID 0x0004 = LANG_CHINESE
+    (unsafe { GetUserDefaultUILanguage() } & 0x03FF) == 0x0004
+}
 
 const WINHTTP_ACCESS_TYPE_DEFAULT_PROXY: u32 = 0;
 const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
@@ -26,6 +38,7 @@ pub struct UpdateInfo {
     pub tag_name: String,
     pub release_url: String,
     pub download_url: String,
+    pub fallback_download_url: Option<String>,
     pub sha256: Option<String>,
 }
 
@@ -201,7 +214,7 @@ fn http_get_bytes(url: &str, max_bytes: usize) -> Result<(u32, Vec<u8>), String>
     }
     let session_g = WinHttpHandle(session, p_close);
     unsafe {
-        let _ = p_timeouts(session_g.0, 5000, 6000, 8000, 15000);
+        let _ = p_timeouts(session_g.0, 4000, 4000, 8000, 15000);
     }
 
     let host_w = to_wide_z(&host);
@@ -234,7 +247,12 @@ fn http_get_bytes(url: &str, max_bytes: usize) -> Result<(u32, Vec<u8>), String>
     }
     let req_g = WinHttpHandle(req, p_close);
 
-    let hdrs_w = to_wide_z("Accept: application/vnd.github+json\r\n");
+    let accept_hdr = if host.eq_ignore_ascii_case("api.github.com") {
+        "Accept: application/vnd.github+json\r\n"
+    } else {
+        "Accept: application/json, */*\r\n"
+    };
+    let hdrs_w = to_wide_z(accept_hdr);
     if unsafe {
         p_send(
             req_g.0,
@@ -420,22 +438,141 @@ fn parse_json_quoted(s: &str) -> Option<(String, usize)> {
     None
 }
 
-fn extract_asset_url(json: &str, asset_name: &str) -> Option<String> {
-    let assets_pos = json.find("\"assets\"")?;
-    let tail = &json[assets_pos..];
-    let mut cursor = 0usize;
-    let needle = format!("\"name\"");
-    while let Some(rel) = tail[cursor..].find(&needle) {
-        let obj_slice = &tail[cursor + rel..];
-        if let Some(name) = extract_json_string_after(obj_slice, "name")
-            && name.eq_ignore_ascii_case(asset_name)
-        {
-            let window_end = obj_slice.len().min(1200);
-            if let Some(url) = extract_json_string_after(&obj_slice[..window_end], "browser_download_url") {
-                return Some(url);
-            }
+fn skip_json_string(bytes: &[u8], start_quote: usize) -> Option<usize> {
+    let mut i = start_quote + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => return Some(i + 1),
+            b'\\' => i += 2,
+            _ => i += 1,
         }
-        cursor += rel + needle.len();
+    }
+    None
+}
+
+fn extract_top_level_json_string(obj: &str, key: &str) -> Option<String> {
+    let bytes = obj.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' | b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            b'"' => {
+                if depth == 1
+                    && let Some((parsed_key, consumed)) = parse_json_quoted(&obj[i..])
+                {
+                    let mut j = i + consumed;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < bytes.len() && bytes[j] == b':' {
+                        j += 1;
+                        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                            j += 1;
+                        }
+                        if parsed_key == key && j < bytes.len() && bytes[j] == b'"' {
+                            return parse_json_quoted(&obj[j..]).map(|(val, _)| val);
+                        }
+                    }
+                    i += consumed;
+                    continue;
+                }
+                i = skip_json_string(bytes, i)?;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn find_assets_array_start(json: &str) -> Option<usize> {
+    let bytes = json.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' | b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            b'"' => {
+                if depth == 1
+                    && let Some((parsed_key, consumed)) = parse_json_quoted(&json[i..])
+                {
+                    let mut j = i + consumed;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if parsed_key == "assets" && j < bytes.len() && bytes[j] == b':' {
+                        j += 1;
+                        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                            j += 1;
+                        }
+                        if j < bytes.len() && bytes[j] == b'[' {
+                            return Some(j);
+                        }
+                    }
+                    i += consumed;
+                    continue;
+                }
+                i = skip_json_string(bytes, i)?;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn extract_asset_url(json: &str, asset_name: &str) -> Option<String> {
+    let arr_start = find_assets_array_start(json)?;
+    let tail = &json[arr_start + 1..];
+    let bytes = tail.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b']' => break,
+            b'"' => i = skip_json_string(bytes, i)?,
+            b'{' => {
+                let obj_start = i;
+                let mut depth = 0usize;
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b'{' => {
+                            depth += 1;
+                            i += 1;
+                        }
+                        b'}' => {
+                            depth -= 1;
+                            i += 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        b'"' => i = skip_json_string(bytes, i)?,
+                        _ => i += 1,
+                    }
+                }
+                let obj = &tail[obj_start..i];
+                if let Some(name) = extract_top_level_json_string(obj, "name")
+                    && name.eq_ignore_ascii_case(asset_name)
+                    && let Some(url) = extract_top_level_json_string(obj, "browser_download_url")
+                {
+                    return Some(url);
+                }
+            }
+            _ => i += 1,
+        }
     }
     None
 }
@@ -460,28 +597,64 @@ pub fn parse_sha256sums(text: &str, target_filename: &str) -> Option<String> {
 }
 
 pub fn parse_release_json(json: &str) -> Option<(String, String, Option<String>, Option<String>, Option<String>, Option<String>)> {
-    let tag = extract_json_string_after(json, "tag_name")
-        .or_else(|| extract_json_string_after(json, "version"))?;
+    let tag = extract_top_level_json_string(json, "tag_name")
+        .or_else(|| extract_top_level_json_string(json, "version"))
+        .or_else(|| extract_json_string_after(json, "tag_name"))?;
     let ver = tag.trim().trim_start_matches(['v', 'V']).to_string();
-    let html_url = extract_json_string_after(json, "html_url")
-        .unwrap_or_else(|| format!("https://github.com/{GITHUB_REPO}/releases/latest"));
+    let html_url = extract_top_level_json_string(json, "html_url");
 
     let exe_url = extract_asset_url(json, "volti.exe")
-        .or_else(|| extract_json_string_after(json, "url"));
+        .or_else(|| extract_top_level_json_string(json, "url"));
     let sums_url = extract_asset_url(json, "SHA256SUMS.txt");
-    let inline_sha = extract_json_string_after(json, "sha256")
+    let inline_sha = extract_top_level_json_string(json, "sha256")
         .map(|s| s.to_ascii_lowercase())
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
 
-    Some((ver, tag, Some(html_url), exe_url, sums_url, inline_sha))
+    Some((ver, tag, html_url, exe_url, sums_url, inline_sha))
 }
 
-pub fn check_for_updates(current_version: &str) -> UpdateCheckResult {
-    let feed_url = std::env::var("VOLTI_UPDATE_FEED_URL").unwrap_or_else(|_| {
-        format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest")
-    });
+#[derive(Copy, Clone)]
+enum UpdateSource {
+    Gitee,
+    GitHub,
+}
 
-    let (status, bytes) = match http_get_bytes(&feed_url, MAX_TEXT_BYTES) {
+impl UpdateSource {
+    fn feed_url(self) -> String {
+        match self {
+            Self::Gitee => format!("https://gitee.com/api/v5/repos/{GITEE_REPO}/releases/latest"),
+            Self::GitHub => format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest"),
+        }
+    }
+
+    fn default_release_url(self, tag: &str) -> String {
+        match self {
+            Self::Gitee => format!("https://gitee.com/{GITEE_REPO}/releases/tag/{tag}"),
+            Self::GitHub => format!("https://github.com/{GITHUB_REPO}/releases/tag/{tag}"),
+        }
+    }
+
+    fn counterpart_exe_url(self, tag: &str) -> String {
+        match self {
+            Self::Gitee => format!("https://github.com/{GITHUB_REPO}/releases/download/{tag}/volti.exe"),
+            Self::GitHub => format!("https://gitee.com/{GITEE_REPO}/releases/download/{tag}/volti.exe"),
+        }
+    }
+
+    fn counterpart_sums_url(self, tag: &str) -> String {
+        match self {
+            Self::Gitee => format!("https://github.com/{GITHUB_REPO}/releases/download/{tag}/SHA256SUMS.txt"),
+            Self::GitHub => format!("https://gitee.com/{GITEE_REPO}/releases/download/{tag}/SHA256SUMS.txt"),
+        }
+    }
+}
+
+fn check_single_feed(
+    current_version: &str,
+    feed_url: &str,
+    source: Option<UpdateSource>,
+) -> UpdateCheckResult {
+    let (status, bytes) = match http_get_bytes(feed_url, MAX_TEXT_BYTES) {
         Ok(r) => r,
         Err(e) => return UpdateCheckResult::Error(e),
     };
@@ -504,6 +677,11 @@ pub fn check_for_updates(current_version: &str) -> UpdateCheckResult {
         };
     }
 
+    let download_url = exe_url.unwrap_or_default();
+    if download_url.is_empty() {
+        return UpdateCheckResult::Error("Release does not include volti.exe asset".to_string());
+    }
+
     if sha256.is_none()
         && let Some(ref su) = sums_url
         && let Ok((200..300, sum_bytes)) = http_get_bytes(su, MAX_TEXT_BYTES)
@@ -512,13 +690,57 @@ pub fn check_for_updates(current_version: &str) -> UpdateCheckResult {
         sha256 = parse_sha256sums(&sum_txt, "volti.exe");
     }
 
+    if sha256.is_none()
+        && let Some(src) = source
+        && let Ok((200..300, sum_bytes)) = http_get_bytes(&src.counterpart_sums_url(&tag), MAX_TEXT_BYTES)
+    {
+        let sum_txt = String::from_utf8_lossy(&sum_bytes);
+        sha256 = parse_sha256sums(&sum_txt, "volti.exe");
+    }
+
+    let release_url = html_url.unwrap_or_else(|| match source {
+        Some(src) => src.default_release_url(&tag),
+        None => format!("https://github.com/{GITHUB_REPO}/releases/latest"),
+    });
+    let fallback_download_url = source.map(|src| src.counterpart_exe_url(&tag));
+
     UpdateCheckResult::Available(UpdateInfo {
         version: ver,
         tag_name: tag,
-        release_url: html_url.unwrap_or_else(|| format!("https://github.com/{GITHUB_REPO}/releases/latest")),
-        download_url: exe_url.unwrap_or_default(),
+        release_url,
+        download_url,
+        fallback_download_url,
         sha256,
     })
+}
+
+pub fn check_for_updates(current_version: &str) -> UpdateCheckResult {
+    if let Ok(feed_url) = std::env::var("VOLTI_UPDATE_FEED_URL") {
+        let trimmed = feed_url.trim();
+        if !trimmed.is_empty() {
+            return check_single_feed(current_version, trimmed, None);
+        }
+    }
+
+    let sources = if prefer_gitee_primary() {
+        [UpdateSource::Gitee, UpdateSource::GitHub]
+    } else {
+        [UpdateSource::GitHub, UpdateSource::Gitee]
+    };
+
+    let mut last_err = String::from("Update check failed");
+    for src in sources {
+        match check_single_feed(current_version, &src.feed_url(), Some(src)) {
+            res @ (UpdateCheckResult::UpToDate { .. } | UpdateCheckResult::Available(_)) => {
+                return res;
+            }
+            UpdateCheckResult::Error(e) => {
+                last_err = e;
+            }
+        }
+    }
+
+    UpdateCheckResult::Error(last_err)
 }
 
 pub fn download_and_install_update(info: &UpdateInfo) -> Result<(), String> {
@@ -531,18 +753,47 @@ pub fn download_and_install_update(info: &UpdateInfo) -> Result<(), String> {
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or_else(|| "Missing SHA-256 checksum for release".to_string())?;
 
-    let (status, payload) = http_get_bytes(&info.download_url, MAX_DOWNLOAD_BYTES)?;
-    if !(200..300).contains(&status) {
-        return Err(format!("Download failed (HTTP {status})"));
-    }
-    if payload.len() < 64 * 1024 || &payload[..2] != b"MZ" {
-        return Err("Downloaded payload is not a valid Windows executable".to_string());
+    let mut urls = vec![info.download_url.as_str()];
+    if let Some(ref fb) = info.fallback_download_url
+        && !fb.is_empty()
+        && fb != &info.download_url
+    {
+        urls.push(fb.as_str());
     }
 
-    let actual_sha = sha256_bytes(&payload)?;
-    if !actual_sha.eq_ignore_ascii_case(expected_sha) {
-        return Err("SHA-256 verification failed".to_string());
+    let mut verified_payload = None;
+    let mut last_err = String::from("Download failed");
+    for url in urls {
+        let (status, bytes) = match http_get_bytes(url, MAX_DOWNLOAD_BYTES) {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = e;
+                continue;
+            }
+        };
+        if !(200..300).contains(&status) {
+            last_err = format!("Download failed (HTTP {status})");
+            continue;
+        }
+        if bytes.len() < 64 * 1024 || &bytes[..2] != b"MZ" {
+            last_err = "Downloaded payload is not a valid Windows executable".to_string();
+            continue;
+        }
+        let actual_sha = match sha256_bytes(&bytes) {
+            Ok(h) => h,
+            Err(e) => {
+                last_err = e;
+                continue;
+            }
+        };
+        if !actual_sha.eq_ignore_ascii_case(expected_sha) {
+            last_err = "SHA-256 verification failed".to_string();
+            continue;
+        }
+        verified_payload = Some(bytes);
+        break;
     }
+    let payload = verified_payload.ok_or(last_err)?;
 
     let cur_exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let staged_new = cur_exe.with_extension("exe.new");
@@ -646,6 +897,63 @@ mod tests {
         assert_eq!(
             sha256_bytes(b"abc").unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn parses_gitee_release_json_with_reversed_asset_keys() {
+        let gitee_json = r#"{
+          "id": 987654,
+          "tag_name": "v0.2.2",
+          "target_commitish": "main",
+          "name": "Volti v0.2.2",
+          "body": "Release notes mentioning \"assets\" inside prose",
+          "assets": [
+            {"browser_download_url": "https://gitee.com/Evanr5/Volti/releases/download/v0.2.2/Volti-Setup-v0.2.2-x64.exe", "name": "Volti-Setup-v0.2.2-x64.exe"},
+            {"browser_download_url": "https://gitee.com/Evanr5/Volti/releases/download/v0.2.2/volti.exe", "name": "volti.exe"},
+            {"browser_download_url": "https://gitee.com/Evanr5/Volti/releases/download/v0.2.2/SHA256SUMS.txt", "name": "SHA256SUMS.txt"}
+          ]
+        }"#;
+        let (ver, tag, html, exe, sums, inline) = parse_release_json(gitee_json).expect("gitee json");
+        assert_eq!(ver, "0.2.2");
+        assert_eq!(tag, "v0.2.2");
+        assert!(html.is_none());
+        assert_eq!(
+            exe.as_deref(),
+            Some("https://gitee.com/Evanr5/Volti/releases/download/v0.2.2/volti.exe")
+        );
+        assert_eq!(
+            sums.as_deref(),
+            Some("https://gitee.com/Evanr5/Volti/releases/download/v0.2.2/SHA256SUMS.txt")
+        );
+        assert!(inline.is_none());
+    }
+
+    #[test]
+    fn extract_asset_url_ignores_nested_uploader_object() {
+        let github_json = r#"{
+          "tag_name": "v0.2.2",
+          "html_url": "https://github.com/EvanRar/Volti/releases/tag/v0.2.2",
+          "assets": [
+            {
+              "url": "https://api.github.com/repos/EvanRar/Volti/releases/assets/1",
+              "name": "Volti-Setup-v0.2.2-x64.exe",
+              "uploader": {
+                "name": "volti.exe",
+                "login": "github-actions[bot]"
+              },
+              "browser_download_url": "https://github.com/EvanRar/Volti/releases/download/v0.2.2/Volti-Setup-v0.2.2-x64.exe"
+            },
+            {
+              "name": "volti.exe",
+              "uploader": {"login": "github-actions[bot]"},
+              "browser_download_url": "https://github.com/EvanRar/Volti/releases/download/v0.2.2/volti.exe"
+            }
+          ]
+        }"#;
+        assert_eq!(
+            extract_asset_url(github_json, "volti.exe").as_deref(),
+            Some("https://github.com/EvanRar/Volti/releases/download/v0.2.2/volti.exe")
         );
     }
 }

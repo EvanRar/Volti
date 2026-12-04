@@ -84,7 +84,7 @@ def render_hero(lang: str) -> str:
         else "Wireless Peripheral Battery,<br><span class='grad-text'>Native to Windows 11.</span>"
     )
     brand_label = "Volti · 伏微" if zh else "Volti"
-    ver_pill = "v0.2.1 · GPL-3.0 · Pure Rust + Direct2D"
+    ver_pill = "v0.2.2 · GPL-3.0 · Pure Rust + Direct2D"
     sub = (
         "纯 Rust + Direct2D 原生打造，面向鼠标、键盘、耳机、手柄、音箱等无线外设；全面兼容 2.4GHz、蓝牙、星闪、Xbox 协议与自定义 INI 规则。"
         if zh
