@@ -35,10 +35,13 @@ use tray::{TrayController, WM_VOLT_TRAY, decode_tray_notify_msg, smoke_render_tr
 use volt_core::config::{app_data_dir, set_autostart};
 use volt_core::{
     AdaptiveScheduler, AppConfig, CURRENT_VERSION, NotificationEngine, NotificationEvent,
-    NotificationKind, UpdateCheckResult, UpdateInfo, VoltEngine, check_for_updates,
-    cleanup_old_executable, detect_smart_dnd, download_and_install_update,
+    NotificationKind, PassiveHidWatcher, UpdateCheckResult, UpdateInfo, VoltEngine,
+    check_for_updates, cleanup_old_executable, detect_smart_dnd, download_and_install_update,
 };
-use volt_model::{BackdropMode, DeviceSnapshot, DndState, FlyoutMode, Locale, RefreshPolicy, ThemeMode, TrayIconStyle, WidgetStyle};
+use volt_model::{
+    BackdropMode, DeviceSnapshot, DndState, FlyoutMode, Locale, PowerState, RefreshPolicy,
+    ThemeMode, TrayIconStyle, WidgetStyle,
+};
 use widget::{
     WCMD_DISABLE_WIDGET, WCMD_OPEN_FLYOUT, WCMD_POS_CHANGED, WCMD_STYLE_CHANGED,
     WM_VOLT_WIDGET_CMD, WidgetWindow,
@@ -46,7 +49,7 @@ use widget::{
 use windows::Win32::Devices::HumanInterfaceDevice::HidD_GetHidGuid;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HMODULE, HWND, LPARAM, LRESULT,
-    POINT, WPARAM,
+    POINT, WAIT_TIMEOUT, WPARAM,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
@@ -66,6 +69,7 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::Ime::{HIMC, ImmAssociateContext};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::Shell::NIN_SELECT;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, DBT_DEVTYP_DEVICEINTERFACE,
@@ -87,9 +91,33 @@ const TIMER_DEBOUNCE_HOTPLUG: usize = 10;
 const TIMER_DEBOUNCE_RESUME: usize = 11;
 const TIMER_AUTO_UPDATE: usize = 12;
 const TIMER_DEBOUNCE_HOTPLUG_FOLLOWUP: usize = 13;
+const TIMER_IDLE_WATCH: usize = 14;
+const TIMER_WAKE_FROM_IDLE: usize = 15;
+const USER_IDLE_THRESHOLD_MS: u32 = 90_000;
 const DBT_DEVNODES_CHANGED: u32 = 0x0007;
 const GUID_CONSOLE_DISPLAY_STATE: GUID = GUID::from_u128(0x6FE69556_704A_47A0_8F24_C28D936FDA47);
+const GUID_DEVINTERFACE_USB_DEVICE: GUID = GUID::from_u128(0xA5DCBF10_6530_11D2_901F_00C04FB951ED);
+const GUID_DEVINTERFACE_BLUETOOTH_DEVICE: GUID =
+    GUID::from_u128(0x00F40965_E89D_4487_9890_87C3ABB211F4);
 const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetTickCount() -> u32;
+}
+
+fn user_idle_ms() -> u32 {
+    let mut lii = LASTINPUTINFO {
+        cbSize: core::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    if unsafe { GetLastInputInfo(&mut lii) }.as_bool() {
+        let now = unsafe { GetTickCount() };
+        now.wrapping_sub(lii.dwTime)
+    } else {
+        0
+    }
+}
 
 enum UpdateOutcome {
     Checked { quiet: bool, result: UpdateCheckResult },
@@ -107,7 +135,9 @@ pub fn disable_window_ime(hwnd: HWND) {
 struct SharedState {
     cfg: AppConfig,
     force_rescan: bool,
+    manual_refresh: bool,
     display_is_off: bool,
+    user_is_idle: bool,
     latest_devices: Vec<DeviceSnapshot>,
     latest_dnd: DndState,
     latest_drain_rates: HashMap<String, u32>,
@@ -284,8 +314,9 @@ struct HostAppState {
     widget: Option<WidgetWindow>,
     last_tray_left_at: Option<Instant>,
     last_tray_right_at: Option<Instant>,
-    hdev_notify: HDEVNOTIFY,
+    hdev_notifies: Vec<HDEVNOTIFY>,
     hpower_notify: HPOWERNOTIFY,
+    was_user_idle: bool,
     update_busy: bool,
     latest_update: Option<UpdateInfo>,
     last_snapshot_at: Option<Instant>,
@@ -296,7 +327,9 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
     let shared = Arc::new(Mutex::new(SharedState {
         cfg: cfg.clone(),
         force_rescan: true,
+        manual_refresh: true,
         display_is_off: false,
+        user_is_idle: false,
         latest_devices: Vec::new(),
         latest_dnd: DndState::Inactive,
         latest_drain_rates: HashMap::new(),
@@ -379,20 +412,33 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
     let taskbar_dpi = unsafe { GetDpiForSystem() }.max(96);
     tray.sync(&[], &cfg, taskbar_dpi);
 
-    let hdev_notify = unsafe {
-        let mut dbi = DEV_BROADCAST_DEVICEINTERFACE_W {
-            dbcc_size: core::mem::size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32,
-            dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE.0,
-            dbcc_classguid: HidD_GetHidGuid(),
-            ..Default::default()
-        };
-        RegisterDeviceNotificationW(
-            HANDLE(host_hwnd.0),
-            &mut dbi as *mut DEV_BROADCAST_DEVICEINTERFACE_W as *const _,
-            DEVICE_NOTIFY_WINDOW_HANDLE,
-        )
-        .unwrap_or_default()
+    let mut hdev_notifies = Vec::with_capacity(3);
+    let dev_guids = unsafe {
+        [
+            HidD_GetHidGuid(),
+            GUID_DEVINTERFACE_USB_DEVICE,
+            GUID_DEVINTERFACE_BLUETOOTH_DEVICE,
+        ]
     };
+    for guid in dev_guids {
+        let handle = unsafe {
+            let mut dbi = DEV_BROADCAST_DEVICEINTERFACE_W {
+                dbcc_size: core::mem::size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32,
+                dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE.0,
+                dbcc_classguid: guid,
+                ..Default::default()
+            };
+            RegisterDeviceNotificationW(
+                HANDLE(host_hwnd.0),
+                &mut dbi as *mut DEV_BROADCAST_DEVICEINTERFACE_W as *const _,
+                DEVICE_NOTIFY_WINDOW_HANDLE,
+            )
+            .unwrap_or_default()
+        };
+        if !handle.is_invalid() {
+            hdev_notifies.push(handle);
+        }
+    }
     let hpower_notify = unsafe {
         RegisterPowerSettingNotification(
             HANDLE(host_hwnd.0),
@@ -420,8 +466,9 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
         widget,
         last_tray_left_at: None,
         last_tray_right_at: None,
-        hdev_notify,
+        hdev_notifies,
         hpower_notify,
+        was_user_idle: false,
         update_busy: false,
         latest_update: None,
         last_snapshot_at: None,
@@ -429,6 +476,7 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
 
     unsafe {
         SetWindowLongPtrW(host_hwnd, GWLP_USERDATA, (&*host_state) as *const HostAppState as isize);
+        let _ = SetTimer(Some(host_hwnd), TIMER_IDLE_WATCH, 5_000, None);
         if host_state.cfg.auto_check_updates {
             let _ = SetTimer(Some(host_hwnd), TIMER_AUTO_UPDATE, 300_000, None);
         }
@@ -452,23 +500,63 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
         let mut engine = VoltEngine::new();
         let mut scheduler = AdaptiveScheduler::new();
         let mut notify_engine = NotificationEngine::new();
+        let mut passive_watcher = PassiveHidWatcher::new(worker_wake.0.0 as isize);
+        let mut wait_timed_out = true;
 
         while !worker_stop.load(Ordering::Acquire) {
-            let (cfg_snap, force_rescan, pause_off, disp_off) = {
+            let passive_updates = passive_watcher.drain_updates();
+            let (
+                cfg_snap,
+                force_rescan,
+                manual_refresh,
+                pause_off,
+                disp_off,
+                user_is_idle,
+                any_charging,
+            ) = {
                 let mut g = worker_shared.lock().unwrap();
                 let f = g.force_rescan;
+                let m = g.manual_refresh;
                 g.force_rescan = false;
-                (g.cfg.clone(), f, g.cfg.pause_on_display_off, g.display_is_off)
+                g.manual_refresh = false;
+                let any_chg = g
+                    .latest_devices
+                    .iter()
+                    .any(|d| d.power_state == PowerState::Charging);
+                (
+                    g.cfg.clone(),
+                    f,
+                    m,
+                    g.cfg.pause_on_display_off,
+                    g.display_is_off,
+                    g.user_is_idle,
+                    any_chg,
+                )
             };
 
+            let dnd = if cfg_snap.smart_dnd && !(pause_off && disp_off) {
+                detect_smart_dnd()
+            } else {
+                DndState::Inactive
+            };
             scheduler.set_display_policy(pause_off, disp_off);
-            if !scheduler.is_paused() {
+            scheduler.set_activity_state(user_is_idle, dnd == DndState::FullscreenGame);
+            let want_full_poll = force_rescan || manual_refresh || wait_timed_out;
+
+            let poll_res_opt = if want_full_poll
+                && !scheduler.is_paused()
+                && (force_rescan || manual_refresh || !scheduler.should_skip_poll(any_charging))
+            {
                 let poll_res = engine.poll_once(&cfg_snap, force_rescan);
-                let dnd = if cfg_snap.smart_dnd {
-                    detect_smart_dnd()
-                } else {
-                    DndState::Inactive
-                };
+                passive_watcher.sync_targets(engine.passive_targets());
+                Some(poll_res)
+            } else if !passive_updates.is_empty() {
+                engine.apply_passive_updates(&passive_updates, &cfg_snap)
+            } else {
+                None
+            };
+
+            if let Some(poll_res) = poll_res_opt {
                 let events = notify_engine.evaluate(
                     &poll_res.devices,
                     cfg_snap.notifications_enabled,
@@ -504,14 +592,15 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
             }
 
             let wait_ms = scheduler.next_wait_ms(Instant::now());
-            if !worker_wake.0.is_invalid() {
-                unsafe {
-                    let _ = WaitForSingleObject(worker_wake.0, wait_ms);
-                }
+            wait_timed_out = if !worker_wake.0.is_invalid() {
+                let wr = unsafe { WaitForSingleObject(worker_wake.0, wait_ms) };
+                wr == WAIT_TIMEOUT
             } else {
                 std::thread::sleep(std::time::Duration::from_millis(u64::from(wait_ms)));
-            }
+                true
+            };
         }
+        drop(passive_watcher);
         unsafe { CoUninitialize() };
     });
 
@@ -580,6 +669,7 @@ impl HostAppState {
     fn trigger_rescan(&self) {
         if let Ok(mut g) = self.shared.lock() {
             g.force_rescan = true;
+            g.manual_refresh = true;
         }
         if !self.wake_event.is_invalid() {
             unsafe {
@@ -591,10 +681,15 @@ impl HostAppState {
     fn refresh_if_stale(&self) {
         let stale = self
             .last_snapshot_at
-            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(8));
-        if stale && !self.wake_event.is_invalid() {
-            unsafe {
-                let _ = SetEvent(self.wake_event);
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(3));
+        if stale {
+            if let Ok(mut g) = self.shared.lock() {
+                g.manual_refresh = true;
+            }
+            if !self.wake_event.is_invalid() {
+                unsafe {
+                    let _ = SetEvent(self.wake_event);
+                }
             }
         }
     }
@@ -1086,6 +1181,9 @@ unsafe extern "system" fn host_wnd_proc(
                     if let Ok(mut g) = st.shared.lock() {
                         woke = g.display_is_off && !off;
                         g.display_is_off = off;
+                        if woke {
+                            g.manual_refresh = true;
+                        }
                     }
                     if woke && !st.wake_event.is_invalid() {
                         unsafe {
@@ -1100,11 +1198,27 @@ unsafe extern "system" fn host_wnd_proc(
             if wparam.0 == TIMER_DEBOUNCE_HOTPLUG
                 || wparam.0 == TIMER_DEBOUNCE_RESUME
                 || wparam.0 == TIMER_DEBOUNCE_HOTPLUG_FOLLOWUP
+                || wparam.0 == TIMER_WAKE_FROM_IDLE
             {
                 unsafe {
                     let _ = KillTimer(Some(hwnd), wparam.0);
                 }
                 st.trigger_rescan();
+            } else if wparam.0 == TIMER_IDLE_WATCH {
+                let idle_now = user_idle_ms() >= USER_IDLE_THRESHOLD_MS;
+                if idle_now != st.was_user_idle {
+                    st.was_user_idle = idle_now;
+                    if let Ok(mut g) = st.shared.lock() {
+                        g.user_is_idle = idle_now;
+                    }
+                    unsafe {
+                        if idle_now {
+                            let _ = KillTimer(Some(hwnd), TIMER_WAKE_FROM_IDLE);
+                        } else {
+                            let _ = SetTimer(Some(hwnd), TIMER_WAKE_FROM_IDLE, 1500, None);
+                        }
+                    }
+                }
             } else if wparam.0 == TIMER_AUTO_UPDATE {
                 unsafe {
                     let _ = KillTimer(Some(hwnd), wparam.0);
@@ -1128,9 +1242,15 @@ unsafe extern "system" fn host_wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
-            if !st.hdev_notify.is_invalid() {
-                unsafe {
-                    let _ = UnregisterDeviceNotification(st.hdev_notify);
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_IDLE_WATCH);
+                let _ = KillTimer(Some(hwnd), TIMER_WAKE_FROM_IDLE);
+            }
+            for h in &st.hdev_notifies {
+                if !h.is_invalid() {
+                    unsafe {
+                        let _ = UnregisterDeviceNotification(*h);
+                    }
                 }
             }
             if !st.hpower_notify.is_invalid() {

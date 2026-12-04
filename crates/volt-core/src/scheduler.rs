@@ -2,11 +2,12 @@
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
-use volt_model::{ConnectionState, DeviceSnapshot, RefreshPolicy};
+use volt_model::{BatteryLevel, ConnectionState, DeviceSnapshot, PowerState, RefreshPolicy};
 
 const MIN_WAIT_MS: u32 = 1_000;
 const MAX_WAIT_MS: u32 = 300_000;
 const DISPLAY_OFF_SLEEP_MS: u32 = 60_000;
+const IDLE_SLEEP_MS: u32 = 300_000;
 
 #[derive(Debug, Clone)]
 struct ScheduleEntry {
@@ -20,6 +21,9 @@ pub struct AdaptiveScheduler {
     default_interval: Duration,
     pause_on_display_off: bool,
     display_is_off: bool,
+    user_is_idle: bool,
+    in_fullscreen_game: bool,
+    last_any_charging: bool,
     global_next_due: Instant,
 }
 
@@ -37,6 +41,9 @@ impl AdaptiveScheduler {
             default_interval: Duration::from_secs(60),
             pause_on_display_off: true,
             display_is_off: false,
+            user_is_idle: false,
+            in_fullscreen_game: false,
+            last_any_charging: false,
             global_next_due: now + Duration::from_secs(60),
         }
     }
@@ -46,8 +53,18 @@ impl AdaptiveScheduler {
         self.display_is_off = display_is_off;
     }
 
+    pub fn set_activity_state(&mut self, user_is_idle: bool, in_fullscreen_game: bool) {
+        self.user_is_idle = user_is_idle;
+        self.in_fullscreen_game = in_fullscreen_game;
+    }
+
     pub fn is_paused(&self) -> bool {
         self.pause_on_display_off && self.display_is_off
+    }
+
+    /// Skips periodic active HID polling while display is off or user is idle (unless charging).
+    pub fn should_skip_poll(&self, any_charging: bool) -> bool {
+        self.is_paused() || (self.user_is_idle && !any_charging)
     }
 
     /// Recomputes per-device due times after a poll batch finishes.
@@ -57,15 +74,26 @@ impl AdaptiveScheduler {
         devices: &[DeviceSnapshot],
         policies: &HashMap<String, RefreshPolicy>,
     ) {
+        self.last_any_charging = devices
+            .iter()
+            .any(|d| d.power_state == PowerState::Charging);
+
         if devices.is_empty() {
-            self.global_next_due = now + Duration::from_secs(45);
+            self.global_next_due = now + Duration::from_secs(60);
             return;
         }
 
         let mut earliest = Duration::from_secs(300);
         for dev in devices {
             let policy = policies.get(&dev.id).copied().unwrap_or(dev.refresh_policy);
-            let base_secs = policy.effective_seconds(dev).unwrap_or(120);
+            let mut base_secs = policy.effective_seconds(dev).unwrap_or(120);
+            let is_urgent = matches!(
+                dev.battery,
+                BatteryLevel::Known(p) if p <= dev.urgent_threshold.max(5)
+            );
+            if self.in_fullscreen_game && dev.power_state != PowerState::Charging && !is_urgent {
+                base_secs = base_secs.max(180);
+            }
             let entry = self.entries.entry(dev.id.clone()).or_insert(ScheduleEntry {
                 next_due: now + Duration::from_secs(base_secs as u64),
                 consecutive_failures: 0,
@@ -75,7 +103,7 @@ impl AdaptiveScheduler {
                 entry.consecutive_failures = (entry.consecutive_failures + 1).min(5);
                 let backoff = (base_secs as u64)
                     .saturating_mul(1u64 << entry.consecutive_failures.min(3))
-                    .min(45);
+                    .min(300);
                 entry.next_due = now + Duration::from_secs(backoff);
             } else {
                 entry.consecutive_failures = 0;
@@ -103,6 +131,9 @@ impl AdaptiveScheduler {
     pub fn next_wait_ms(&self, now: Instant) -> u32 {
         if self.is_paused() {
             return DISPLAY_OFF_SLEEP_MS;
+        }
+        if self.user_is_idle && !self.last_any_charging {
+            return IDLE_SLEEP_MS;
         }
         let earliest = self
             .entries
@@ -153,20 +184,49 @@ mod tests {
         let t0 = Instant::now();
         let dev_normal = mk_dev("pad", 85, PowerState::Discharging);
         sched.update_after_poll(t0, &[dev_normal], &HashMap::new());
-        assert_eq!(sched.next_wait_ms(t0), 30_000);
+        assert_eq!(sched.next_wait_ms(t0), 120_000);
 
         let dev_urgent = mk_dev("pad", 3, PowerState::Discharging);
         sched.update_after_poll(t0, &[dev_urgent], &HashMap::new());
-        assert_eq!(sched.next_wait_ms(t0), 15_000);
+        assert_eq!(sched.next_wait_ms(t0), 30_000);
 
         let mut dev_stale = mk_dev("pad", 85, PowerState::Discharging);
         dev_stale.connection_state = ConnectionState::Stale;
         for _ in 0..4 {
             sched.update_after_poll(t0, &[dev_stale.clone()], &HashMap::new());
         }
-        assert!(sched.next_wait_ms(t0) <= 45_000);
+        assert!(sched.next_wait_ms(t0) <= 300_000);
 
         sched.set_display_policy(true, true);
         assert_eq!(sched.next_wait_ms(t0), DISPLAY_OFF_SLEEP_MS);
+    }
+
+    #[test]
+    fn scheduler_protects_sleep_on_idle_and_gaming_polling_rate() {
+        let mut sched = AdaptiveScheduler::new();
+        let t0 = Instant::now();
+        let dev_normal = mk_dev("mouse", 85, PowerState::Discharging);
+
+        // Fullscreen game throttles normal polling to >= 180s to avoid micro-stutter at 4K/8KHz.
+        sched.set_activity_state(false, true);
+        sched.update_after_poll(t0, &[dev_normal.clone()], &HashMap::new());
+        assert!(sched.next_wait_ms(t0) >= 180_000);
+
+        // Urgent battery still surfaces promptly in fullscreen game.
+        let dev_urgent = mk_dev("mouse", 4, PowerState::Discharging);
+        sched.update_after_poll(t0, &[dev_urgent], &HashMap::new());
+        assert_eq!(sched.next_wait_ms(t0), 30_000);
+
+        // User idle skips active HID polling and backs off to 300s when nothing is charging.
+        sched.set_activity_state(true, false);
+        sched.update_after_poll(t0, &[dev_normal], &HashMap::new());
+        assert!(sched.should_skip_poll(false));
+        assert_eq!(sched.next_wait_ms(t0), IDLE_SLEEP_MS);
+
+        // If any device is charging, continue periodic updates even when user is away.
+        let dev_charging = mk_dev("mouse", 70, PowerState::Charging);
+        sched.update_after_poll(t0, &[dev_charging], &HashMap::new());
+        assert!(!sched.should_skip_poll(true));
+        assert_eq!(sched.next_wait_ms(t0), 20_000);
     }
 }

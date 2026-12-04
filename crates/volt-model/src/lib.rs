@@ -409,12 +409,12 @@ impl RefreshPolicy {
             Self::Seconds(s) => Some(s.max(5)),
             Self::Adaptive => {
                 if dev.power_state == PowerState::Charging {
-                    return Some(15);
+                    return Some(20);
                 }
                 match dev.battery {
-                    BatteryLevel::Known(p) if p <= dev.urgent_threshold.max(5) => Some(15),
-                    BatteryLevel::Known(p) if p <= dev.low_threshold => Some(20),
-                    _ => Some(30),
+                    BatteryLevel::Known(p) if p <= dev.urgent_threshold.max(5) => Some(30),
+                    BatteryLevel::Known(p) if p <= dev.low_threshold => Some(60),
+                    _ => Some(120),
                 }
             }
         }
@@ -616,16 +616,16 @@ mod tests {
     #[test]
     fn adaptive_refresh_policy_scales_by_battery_and_state() {
         let normal = sample_device(BatteryLevel::Known(86), PowerState::Discharging, ConnectionState::Online);
-        assert_eq!(RefreshPolicy::Adaptive.effective_seconds(&normal), Some(30));
+        assert_eq!(RefreshPolicy::Adaptive.effective_seconds(&normal), Some(120));
 
         let low = sample_device(BatteryLevel::Known(18), PowerState::Discharging, ConnectionState::Online);
-        assert_eq!(RefreshPolicy::Adaptive.effective_seconds(&low), Some(20));
+        assert_eq!(RefreshPolicy::Adaptive.effective_seconds(&low), Some(60));
 
         let urgent = sample_device(BatteryLevel::Known(4), PowerState::Discharging, ConnectionState::Online);
-        assert_eq!(RefreshPolicy::Adaptive.effective_seconds(&urgent), Some(15));
+        assert_eq!(RefreshPolicy::Adaptive.effective_seconds(&urgent), Some(30));
 
         let charging = sample_device(BatteryLevel::Known(60), PowerState::Charging, ConnectionState::Online);
-        assert_eq!(RefreshPolicy::Adaptive.effective_seconds(&charging), Some(15));
+        assert_eq!(RefreshPolicy::Adaptive.effective_seconds(&charging), Some(20));
 
         let offline = sample_device(BatteryLevel::Known(60), PowerState::Discharging, ConnectionState::Offline);
         assert_eq!(RefreshPolicy::Adaptive.effective_seconds(&offline), None);

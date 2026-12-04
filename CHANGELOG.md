@@ -3,6 +3,17 @@
 All notable changes to **Volti · 伏微** are documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.5] - 2026-12-04
+
+### Added & Improved
+- **Zero-TX Passive HID Charge/Unplug Listener (`PassiveHidWatcher`)**: Added a read-only overlapped HID input listener for `MchoseBy20B` wireless dongles (e.g. `3554:FA09`), decoding unsolicited `0x0A` and `0x4A` push frames so cable plug/unplug updates taskbar/tray status in under 100 ms with 0% idle CPU and zero wakeups to sleeping peripherals.
+- **Multi-Channel OS Plug/Unplug Notifications**: Added `GUID_DEVINTERFACE_USB_DEVICE` and `GUID_DEVINTERFACE_BLUETOOTH_DEVICE` listeners alongside HID notifications (`WM_DESTROY`-safe cleanup).
+- **Peripheral-Safe Adaptive Polling Scheduler**: Scaled `Adaptive` cadence to `20s` Charging / `30s` Urgent / `60s` Low / `120s` Normal with `300s` Stale backoff, paused active HID polls during user idle (`>= 90s` unless charging) with a `1.5s` wake-from-idle refresh, and throttled non-urgent polling to `>= 180s` during fullscreen games to protect 4K/8KHz mouse polling stability.
+
+### Fixed
+- **Stable Device Ordering in Taskbar Widget, Tray, and Flyout**: Replaced dynamic online/battery-percentage sorting with a fixed hardware-identity order (`kind` -> `name` -> `id`) and allowed primary tray selection to keep `Stale` (temporarily sleeping) peripherals in place, stopping icons from jumping back and forth whenever a wireless mouse enters sleep or battery percentages cross.
+- **Instant Ghost-Charging Clearance**: Dropped missing `UsbWired` devices immediately and cleared lingering `PowerState::Charging` / rise inference whenever a peripheral disappears or enters wireless sleep.
+
 ## [0.2.4] - 2026-12-04
 
 ### Fixed

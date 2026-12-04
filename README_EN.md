@@ -6,7 +6,7 @@
     Pure Rust + Direct2D · Mice, Keyboards, Headsets, Gamepads & Speakers · 2.4GHz, Bluetooth, NearLink & Xbox · <b>0% Idle CPU</b>, <b>~0.14 MB RAM</b>, <b>669 KB</b> EXE
   </p>
   <p>
-    <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.4" src="https://img.shields.io/badge/release-v0.2.4-8CA3BE?style=flat-square" /></a>
+    <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.5" src="https://img.shields.io/badge/release-v0.2.5-8CA3BE?style=flat-square" /></a>
     <a href="LICENSE"><img alt="License GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0-007EC6?style=flat-square" /></a>
     <img alt="Platform Windows 10/11 x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-007EC6?style=flat-square" />
     <img alt="Binary 669 KB" src="https://img.shields.io/badge/size-669%20KB-44CC11?style=flat-square" />
@@ -64,7 +64,7 @@
 
 ---
 
-## Measured Benchmarks (`v0.2.4`)
+## Measured Benchmarks (`v0.2.5`)
 
 Measured directly from the Release build (`dist/volti.exe`, Windows 11 x64, 16 logical CPUs):
 
@@ -86,10 +86,10 @@ Measured directly from the Release build (`dist/volti.exe`, Windows 11 x64, 16 l
 
 Grab the latest release from [**GitHub Releases**](https://github.com/EvanRar/Volti/releases/latest) or [**China Mirror (Gitee Releases)**](https://gitee.com/Evanr5/Volti/releases):
 
-1. **Installer (Recommended)**: **`Volti-Setup-v0.2.4-x64.exe`**
+1. **Installer (Recommended)**: **`Volti-Setup-v0.2.5-x64.exe`**
    - Installs per-user under `%LOCALAPPDATA%\Programs\Volti` without requiring Administrator elevation; includes a Simplified Chinese / English language dialog.
    - Gracefully closes any running instance before upgrading and preserves `%APPDATA%\Volti\config.ini`.
-2. **Portable**: **`Volti-v0.2.4-x64-portable.zip`** (or standalone `volti.exe`).
+2. **Portable**: **`Volti-v0.2.5-x64-portable.zip`** (or standalone `volti.exe`).
 
 > **SmartScreen & Built-in Updates**:
 > - Because this community release is currently unsigned (no commercial EV certificate), Windows SmartScreen may show an unknown-publisher warning on first download. Verify the SHA-256 hash against `SHA256SUMS.txt` or build directly from source.

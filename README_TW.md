@@ -6,7 +6,7 @@
     純 Rust + Direct2D 打造 · 支援滑鼠 / 鍵盤 / 耳機 / 手把 / 喇叭等裝置 · 相容 2.4GHz / 藍牙 / 星閃 / Xbox 等協定 · 靜默常駐 <b>0% CPU</b>、<b>0.14 MB</b> 記憶體、<b>669 KB</b> 單檔即用
   </p>
   <p>
-    <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.4" src="https://img.shields.io/badge/release-v0.2.4-8CA3BE?style=flat-square" /></a>
+    <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.5" src="https://img.shields.io/badge/release-v0.2.5-8CA3BE?style=flat-square" /></a>
     <a href="LICENSE"><img alt="License GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0-007EC6?style=flat-square" /></a>
     <img alt="Platform Windows 10/11 x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-007EC6?style=flat-square" />
     <img alt="Binary 669 KB" src="https://img.shields.io/badge/size-669%20KB-44CC11?style=flat-square" />
@@ -60,7 +60,7 @@
 
 ---
 
-## 實測效能與體積（v0.2.4）
+## 實測效能與體積（v0.2.5）
 
 | 指標 | 實測數據 | 說明 |
 | --- | --- | --- |
@@ -77,7 +77,7 @@
 
 前往 [**GitHub Releases**](https://github.com/EvanRar/Volti/releases/latest) 或 [**國內鏡像下載（Gitee Releases）**](https://gitee.com/Evanr5/Volti/releases) 下載（內建 Gitee / GitHub 雙源自動更新切換與 SHA-256 校驗）：
 
-- **安裝程式（推薦）**：`Volti-Setup-v0.2.4-x64.exe`（免管理員權限，提供簡體中文 / English 選擇對話框，升級自動保留 `%APPDATA%\Volti\config.ini`）
-- **綠色便攜版**：`Volti-v0.2.4-x64-portable.zip` 或單獨下載 `volti.exe`（可搭配 `SHA256SUMS.txt` 進行 SHA-256 雜湊校驗）
+- **安裝程式（推薦）**：`Volti-Setup-v0.2.5-x64.exe`（免管理員權限，提供簡體中文 / English 選擇對話框，升級自動保留 `%APPDATA%\Volti\config.ini`）
+- **綠色便攜版**：`Volti-v0.2.5-x64-portable.zip` 或單獨下載 `volti.exe`（可搭配 `SHA256SUMS.txt` 進行 SHA-256 雜湊校驗）
 
 詳細支援裝置與從原始碼建置方式請見 [README.md](README.md) 與 [docs/SUPPORTED_DEVICES.md](docs/SUPPORTED_DEVICES.md)。

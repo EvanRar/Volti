@@ -3652,18 +3652,26 @@ pub fn parse_mchose_by_wireless(buf: &[u8], out: &mut RawReading) -> bool {
     if base + 6 > d.len() {
         return false;
     }
-    if d[base] != 0x4A
-        || d[base + 1] != 0x01
-        || d[base + 2] != 0x00
-        || !(2..=14).contains(&d[base + 3])
-    {
-        return false;
-    }
     if base == 1 && d.len() >= 20 && d[19] != 0 && d[19] != crc_sum_range(d, 0, 18) {
         return false;
     }
-    let lvl = d[base + 4];
-    let flags = d[base + 5];
+    let (lvl, flags) = if d[base] == 0x4A
+        && d[base + 1] == 0x01
+        && d[base + 2] == 0x00
+        && (2..=14).contains(&d[base + 3])
+    {
+        (d[base + 4], d[base + 5])
+    } else if d.len() >= base + 7
+        && d[base] == 0x0A
+        && d[base + 1] == 0x01
+        && d[base + 2] == 0x00
+        && d[base + 3] == 0x04
+        && d[base + 4] == 0x05
+    {
+        (d[base + 5], d[base + 6])
+    } else {
+        return false;
+    };
     if lvl == 0 || lvl > 100 {
         return false;
     }
@@ -4037,5 +4045,45 @@ mod tests {
 
         let zeros = [0u8; 65];
         assert_eq!(parse_rongyuan_82(&zeros), None);
+    }
+
+    #[test]
+    fn mchose_by_20b_decodes_unsolicited_0a_charge_and_unplug_frames() {
+        let mut r = RawReading::new(DeviceKind::Keyboard, ConnectionKind::Dongle24G, "test");
+
+        let frame_0a_unplug: [u8; 20] = [
+            0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x64, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x8C,
+        ];
+        assert!(parse_mchose_by_wireless(&frame_0a_unplug, &mut r));
+        assert_eq!(r.battery_percent, Some(100));
+        assert_eq!(r.power_state, PowerState::Discharging);
+
+        let frame_0a_full: [u8; 20] = [
+            0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x64, 0x11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x9C,
+        ];
+        assert!(parse_mchose_by_wireless(&frame_0a_full, &mut r));
+        assert_eq!(r.battery_percent, Some(100));
+        assert_eq!(r.power_state, PowerState::Full);
+
+        let frame_0a_charging: [u8; 20] = [
+            0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x64, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x9B,
+        ];
+        assert!(parse_mchose_by_wireless(&frame_0a_charging, &mut r));
+        assert_eq!(r.battery_percent, Some(100));
+        assert_eq!(r.power_state, PowerState::Charging);
+
+        let frame_4a_charging: [u8; 20] = [
+            0x13, 0x4A, 0x01, 0x00, 0x02, 0x64, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xD4,
+        ];
+        assert!(parse_mchose_by_wireless(&frame_4a_charging, &mut r));
+        assert_eq!(r.battery_percent, Some(100));
+        assert_eq!(r.power_state, PowerState::Charging);
+
+        let frame_4a_unplug: [u8; 20] = [
+            0x13, 0x4A, 0x01, 0x00, 0x02, 0x64, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xC5,
+        ];
+        assert!(parse_mchose_by_wireless(&frame_4a_unplug, &mut r));
+        assert_eq!(r.battery_percent, Some(100));
+        assert_eq!(r.power_state, PowerState::Discharging);
     }
 }
