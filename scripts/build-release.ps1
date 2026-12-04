@@ -28,7 +28,7 @@ $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
 
 Push-Location $RootDir
 try {
-    $env:RUSTFLAGS = "-C target-feature=+crt-static"
+    $env:RUSTFLAGS = "-C link-arg=/NODEFAULTLIB:vcruntime.lib -C link-arg=libvcruntime.lib -C link-arg=/OPT:REF -C link-arg=/OPT:ICF=4 -C link-arg=/NOVCFEATURE -C link-arg=/NOCOFFGRPINFO"
     cmd /c "`"$vcvars`" >nul 2>&1 && set PATH=$cargoBin;%PATH% && cargo build -p volt-app --bin volti --release"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

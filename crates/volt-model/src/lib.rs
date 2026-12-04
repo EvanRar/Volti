@@ -232,16 +232,24 @@ impl ConnectionKind {
 /// System tray icon rendering style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TrayIconStyle {
+    BrandMark,
     RingGlyph,
     FillSilhouette,
     NumericBar,
 }
 
 impl TrayIconStyle {
-    pub const ALL: [Self; 3] = [Self::RingGlyph, Self::FillSilhouette, Self::NumericBar];
+    pub const ALL: [Self; 4] = [
+        Self::BrandMark,
+        Self::RingGlyph,
+        Self::FillSilhouette,
+        Self::NumericBar,
+    ];
 
     pub fn name(self, locale: Locale) -> &'static str {
         match (self, locale) {
+            (Self::BrandMark, Locale::ZhCn) => "默认标志",
+            (Self::BrandMark, Locale::EnUs) => "Brand",
             (Self::RingGlyph, Locale::ZhCn) => "环形图标",
             (Self::RingGlyph, Locale::EnUs) => "Ring Glyph",
             (Self::FillSilhouette, Locale::ZhCn) => "渐变剪影",

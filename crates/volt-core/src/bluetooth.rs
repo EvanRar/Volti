@@ -597,8 +597,11 @@ pub fn enumerate_bluetooth_batteries() -> Vec<RawReading> {
         }
     }
 
-    // Start passive BLE watcher only if a paired Apple audio device was seen on this PC.
-    if groups.iter().any(|g| g.apple_pid.is_some()) {
+    // Start passive BLE watcher only if an Apple audio device is currently connected or its PnP status is unknown.
+    if groups
+        .iter()
+        .any(|g| g.apple_pid.is_some() && (!g.has_pnp_conn || g.pnp_connected))
+    {
         ensure_airpods_watcher();
     }
 
@@ -622,7 +625,7 @@ pub fn enumerate_bluetooth_batteries() -> Vec<RawReading> {
         }
 
         let addr = u64::from_str_radix(&g.mac, 16).unwrap_or(0);
-        let winrt_conn = if addr != 0 {
+        let winrt_conn = if addr != 0 && !(g.has_pnp_conn && !g.pnp_connected) {
             if g.is_ble_root || (g.is_ble && !g.is_classic_root) {
                 let le = query_winrt_bt_connected(addr, true, &mut g.class_of_device);
                 if le == Some(false) && g.is_classic_root {

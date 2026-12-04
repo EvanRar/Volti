@@ -51,6 +51,7 @@ pub fn render_tray_icon(
         match dev {
             None => draw_volti_idle_tray_glyph(c, &theme, viewport),
             Some(d) => match style {
+                TrayIconStyle::BrandMark => draw_volti_idle_tray_glyph(c, &theme, viewport),
                 TrayIconStyle::RingGlyph => draw_tray_ring_glyph(c, &theme, d),
                 TrayIconStyle::FillSilhouette => draw_tray_fill_silhouette(c, &theme, dpi, d),
                 TrayIconStyle::NumericBar => draw_tray_numeric_bar(c, &theme, d),
@@ -62,9 +63,9 @@ pub fn render_tray_icon(
 
 fn draw_volti_idle_tray_glyph(canvas: &D2dCanvas, theme: &ThemeTokens, viewport: RectF) {
     let (v_col, dot_col) = if theme.is_dark {
-        (Color::from_hex_rgb(0xF5F7FA), Color::from_hex_rgb(0x94B4D6))
+        (Color::from_hex_rgb(0xF3F4F6), Color::from_hex_rgb(0x8CA3BE))
     } else {
-        (Color::from_hex_rgb(0x181B22), Color::from_hex_rgb(0x4E73A6))
+        (Color::from_hex_rgb(0x181B22), Color::from_hex_rgb(0x4F729E))
     };
     let mark_rect = RectF::new(
         viewport.x + 2.5,

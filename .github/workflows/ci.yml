@@ -17,9 +17,9 @@ jobs:
         run: cargo check --workspace
       - name: Run workspace unit tests
         run: cargo test --workspace
-      - name: Build static-CRT release binary
+      - name: Build hybrid-CRT release binary
         env:
-          RUSTFLAGS: "-C target-feature=+crt-static"
+          RUSTFLAGS: "-C link-arg=/NODEFAULTLIB:vcruntime.lib -C link-arg=libvcruntime.lib -C link-arg=/OPT:REF -C link-arg=/OPT:ICF=4 -C link-arg=/NOVCFEATURE -C link-arg=/NOCOFFGRPINFO"
         run: cargo build -p volt-app --bin volti --release
       - name: Run smoke test
         run: .\target\release\volti.exe --smoke-test

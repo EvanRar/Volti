@@ -15,6 +15,8 @@ use volt_ui::typography::{HAlign, TextStyle, VAlign};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN,
@@ -177,6 +179,10 @@ impl FluentMenuWindow {
         }
     }
 
+    pub fn is_visible(&self) -> bool {
+        self.stack.levels.iter().any(|l| l.visible)
+    }
+
     pub fn hide(&mut self) {
         self.stack.close_all();
     }
@@ -257,7 +263,13 @@ impl MenuStack {
     }
 
     fn close_all(&mut self) {
+        let was_visible = self.levels.iter().any(|l| l.visible);
         self.close_from_level(0);
+        if was_visible {
+            unsafe {
+                let _ = K32EmptyWorkingSet(GetCurrentProcess());
+            }
+        }
     }
 
     fn open_level_at(
@@ -600,7 +612,7 @@ fn build_items(cfg: &AppConfig) -> Vec<MenuItem> {
         leaf(
             MCMD_SET_FLYOUT_MODE,
             1,
-            if zh { "专业详细" } else { "Detailed" },
+            if zh { "专业视图" } else { "Pro" },
             Some(cfg.flyout_mode == FlyoutMode::Detailed),
             None,
         ),

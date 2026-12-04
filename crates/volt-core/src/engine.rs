@@ -492,14 +492,14 @@ impl VoltEngine {
         } else {
             for d in &res.devices {
                 s.push_str(&format!(
-                    "  - {} | kind={:?} | conn={:?} | proto={} | state={:?} | batt={:?} | power={:?} | id={}\r\n",
+                    "  - {} | kind={} | conn={} | proto={} | state={} | batt={} | power={} | id={}\r\n",
                     d.name,
-                    d.kind,
-                    d.connection,
+                    crate::protocols::device_kind_name(d.kind),
+                    conn_kind_name(d.connection),
                     d.protocol_label,
-                    d.connection_state,
-                    d.battery,
-                    d.power_state,
+                    conn_state_name(d.connection_state),
+                    battery_level_label(d.battery),
+                    power_state_name(d.power_state),
                     d.id
                 ));
             }
@@ -516,9 +516,14 @@ impl VoltEngine {
                 s.push_str(&format!("  * {line}\r\n"));
             }
             for r in &gip.readings {
+                let bp = opt_pct_label(r.battery_percent);
                 s.push_str(&format!(
-                    "  - {} ({:04X}:{:04X}) batt={:?}% state={:?} proto={}\r\n",
-                    r.name, r.vid, r.pid, r.battery_percent, r.power_state, r.protocol_label
+                    "  - {} ({:04X}:{:04X}) batt={bp}% state={} proto={}\r\n",
+                    r.name,
+                    r.vid,
+                    r.pid,
+                    power_state_name(r.power_state),
+                    r.protocol_label
                 ));
             }
         }
@@ -528,9 +533,10 @@ impl VoltEngine {
             s.push_str("  (none active)\r\n");
         } else {
             for r in &xinput {
+                let bp = opt_pct_label(r.battery_percent);
                 s.push_str(&format!(
-                    "  - {} | batt={:?}% | {}\r\n",
-                    r.name, r.battery_percent, r.stable_id
+                    "  - {} | batt={bp}% | {}\r\n",
+                    r.name, r.stable_id
                 ));
             }
         }
@@ -540,9 +546,10 @@ impl VoltEngine {
             s.push_str("  (none)\r\n");
         } else {
             for r in &bt {
+                let bp = opt_pct_label(r.battery_percent);
                 s.push_str(&format!(
-                    "  - {} ({:04X}:{:04X}) batt={:?}% src={}\r\n",
-                    r.name, r.vid, r.pid, r.battery_percent, r.source_tag
+                    "  - {} ({:04X}:{:04X}) batt={bp}% src={}\r\n",
+                    r.name, r.vid, r.pid, r.source_tag
                 ));
             }
         }
@@ -721,6 +728,50 @@ impl VoltEngine {
         }
 
         s
+    }
+}
+
+fn conn_kind_name(c: ConnectionKind) -> &'static str {
+    match c {
+        ConnectionKind::Dongle24G => "Dongle24G",
+        ConnectionKind::BluetoothLe => "BluetoothLe",
+        ConnectionKind::BluetoothClassic => "BluetoothClassic",
+        ConnectionKind::UsbWired => "UsbWired",
+        ConnectionKind::XboxGip => "XboxGip",
+        ConnectionKind::XInput => "XInput",
+        ConnectionKind::NearLink => "NearLink",
+    }
+}
+
+fn conn_state_name(s: ConnectionState) -> &'static str {
+    match s {
+        ConnectionState::Online => "Online",
+        ConnectionState::Offline => "Offline",
+        ConnectionState::Stale => "Stale",
+    }
+}
+
+fn power_state_name(p: PowerState) -> &'static str {
+    match p {
+        PowerState::Discharging => "Discharging",
+        PowerState::Charging => "Charging",
+        PowerState::Full => "Full",
+        PowerState::Unknown => "Unknown",
+    }
+}
+
+fn battery_level_label(b: BatteryLevel) -> String {
+    match b {
+        BatteryLevel::Known(p) => format!("{p}%"),
+        BatteryLevel::Unknown => "Unknown".to_string(),
+        BatteryLevel::Unsupported => "Unsupported".to_string(),
+    }
+}
+
+fn opt_pct_label(v: Option<u8>) -> String {
+    match v {
+        Some(p) => p.to_string(),
+        None => "-".to_string(),
     }
 }
 

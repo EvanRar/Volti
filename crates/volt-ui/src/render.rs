@@ -4,6 +4,7 @@
 use crate::pixel::{snap_rect_fill, snap_stroke_center, snap_stroke_width};
 use crate::theme::ThemeTokens;
 use crate::typography::{HAlign, TextStyle, TypographyCache, VAlign};
+use core::cell::{OnceCell, RefCell};
 use core::mem::ManuallyDrop;
 use volt_model::{BackdropMode, Color, PointF, RectF, SizeF};
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND, POINT, RECT, SIZE};
@@ -61,11 +62,10 @@ pub fn to_d2d_rect(r: RectF) -> D2D_RECT_F {
 
 pub struct D2dCanvas {
     pub d2d_factory: ID2D1Factory,
-    pub dwrite_factory: IDWriteFactory,
-    pub typography: TypographyCache,
+    typography: OnceCell<TypographyCache>,
     target: ID2D1DCRenderTarget,
     brush: ID2D1SolidColorBrush,
-    layer: ID2D1Layer,
+    layer: RefCell<Option<ID2D1Layer>>,
     pub round_stroke: ID2D1StrokeStyle,
     pub flat_stroke: ID2D1StrokeStyle,
     mem_dc: HDC,
@@ -80,9 +80,6 @@ impl D2dCanvas {
     pub fn new() -> Result<Self> {
         let d2d_factory: ID2D1Factory =
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
-        let dwrite_factory: IDWriteFactory =
-            unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
-        let typography = TypographyCache::new(&dwrite_factory)?;
 
         let round_stroke = unsafe {
             d2d_factory.CreateStrokeStyle(
@@ -114,16 +111,15 @@ impl D2dCanvas {
             )?
         };
 
-        let (target, brush, layer) = Self::create_target_resources(&d2d_factory)?;
+        let (target, brush) = Self::create_target_resources(&d2d_factory)?;
         let mem_dc = unsafe { CreateCompatibleDC(None) };
 
         Ok(Self {
             d2d_factory,
-            dwrite_factory,
-            typography,
+            typography: OnceCell::new(),
             target,
             brush,
-            layer,
+            layer: RefCell::new(None),
             round_stroke,
             flat_stroke,
             mem_dc,
@@ -135,9 +131,27 @@ impl D2dCanvas {
         })
     }
 
+    fn ensure_typography(&self) -> Result<&TypographyCache> {
+        if let Some(t) = self.typography.get() {
+            return Ok(t);
+        }
+        let dw: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        let cache = TypographyCache::new(&dw)?;
+        Ok(self.typography.get_or_init(|| cache))
+    }
+
+    fn ensure_layer(&self) -> Result<ID2D1Layer> {
+        if let Some(layer) = &*self.layer.borrow() {
+            return Ok(layer.clone());
+        }
+        let layer = unsafe { self.target.CreateLayer(None)? };
+        *self.layer.borrow_mut() = Some(layer.clone());
+        Ok(layer)
+    }
+
     fn create_target_resources(
         factory: &ID2D1Factory,
-    ) -> Result<(ID2D1DCRenderTarget, ID2D1SolidColorBrush, ID2D1Layer)> {
+    ) -> Result<(ID2D1DCRenderTarget, ID2D1SolidColorBrush)> {
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             pixelFormat: D2D1_PIXEL_FORMAT {
@@ -153,16 +167,15 @@ impl D2dCanvas {
             let target = factory.CreateDCRenderTarget(&props)?;
             let brush =
                 target.CreateSolidColorBrush(&to_d2d_color(Color::from_hex_rgb(0xFFFFFF)), None)?;
-            let layer = target.CreateLayer(None)?;
-            Ok((target, brush, layer))
+            Ok((target, brush))
         }
     }
 
     fn recreate_target(&mut self) -> Result<()> {
-        let (target, brush, layer) = Self::create_target_resources(&self.d2d_factory)?;
+        let (target, brush) = Self::create_target_resources(&self.d2d_factory)?;
         self.target = target;
         self.brush = brush;
-        self.layer = layer;
+        *self.layer.borrow_mut() = None;
         Ok(())
     }
 
@@ -761,6 +774,10 @@ impl D2dCanvas {
         let fill_h = r.height * frac;
         let fill_rect = RectF::new(r.x, r.y + r.height - fill_h, r.width, fill_h);
 
+        let Ok(layer) = self.ensure_layer() else {
+            return;
+        };
+
         let mut params = D2D1_LAYER_PARAMETERS {
             contentBounds: to_d2d_rect(r),
             geometricMask: ManuallyDrop::new(Some(mask_geom.clone())),
@@ -772,7 +789,7 @@ impl D2dCanvas {
         };
 
         unsafe {
-            self.target.PushLayer(&params, &self.layer);
+            self.target.PushLayer(&params, &layer);
             ManuallyDrop::drop(&mut params.geometricMask);
             ManuallyDrop::drop(&mut params.opacityBrush);
 
@@ -830,7 +847,10 @@ impl D2dCanvas {
         if r.width <= 0.0 || r.height <= 0.0 || color.a <= 0.0 || text.is_empty() {
             return;
         }
-        let Ok(layout) = self.typography.create_layout(
+        let Ok(typography) = self.ensure_typography() else {
+            return;
+        };
+        let Ok(layout) = typography.create_layout(
             text,
             style,
             r.width,
@@ -926,7 +946,10 @@ impl D2dCanvas {
     }
 
     pub fn measure_text(&self, text: &str, style: TextStyle, tabular_digits: bool) -> SizeF {
-        self.typography.measure(text, style, tabular_digits)
+        let Ok(typography) = self.ensure_typography() else {
+            return SizeF::default();
+        };
+        typography.measure(text, style, tabular_digits)
     }
 
     pub fn set_scale_around(&self, center: PointF, scale: f32) {

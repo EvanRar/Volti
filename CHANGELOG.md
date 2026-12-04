@@ -7,7 +7,7 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.
 
 ### Added
 - **Global Rebrand & Pure Vector Visual Identity (`V•`)**: Renamed the application to **Volti** (`volti.exe`) with pure-vector glass squircle application icon (`assets/volti.ico` across `16..256` px), vector `V•` default tray glyph, and light/dark README SVG wordmarks.
-- **Zero-Static-Import Self-Updater**: Added dynamic `winhttp.dll` + `bcrypt.dll` release checker (`EvanR/Volti`) in `volt-core::updater` with strict SHA-256 checksum verification (`SHA256SUMS.txt`), atomic `.exe.old` / `.exe.new` in-place replacement, Settings UI integration, tray menu shortcut, and non-intrusive auto-check toggle.
+- **Zero-Static-Import Self-Updater**: Added dynamic `winhttp.dll` + `bcrypt.dll` release checker (`EvanRar/Volti`) in `volt-core::updater` with strict SHA-256 checksum verification (`SHA256SUMS.txt`), atomic `.exe.old` / `.exe.new` in-place replacement, Settings UI integration, tray menu shortcut, and non-intrusive auto-check toggle.
 - **Formal Windows Packaging & Resources**: Added Windows version/manifest/icon resources (`volti.rc` + `volti.manifest`), static CRT release compilation (`+crt-static`, zero `VCRUNTIME140.dll` runtime dependency), Per-User Inno Setup installer (`installer/volti.iss`), portable ZIP packager (`scripts/package-release.ps1`), and `SHA256SUMS.txt` generation.
 - **Open-Source Repository & CI/Release Automation**: Added bilingual documentation (`README.md`, `README_EN.md`, `docs/SUPPORTED_DEVICES.md`, `CONTRIBUTING.md`, `SECURITY.md`), issue templates (including `--probe` hardware request), and GitHub Actions CI & tag-release workflows.
 
@@ -22,4 +22,4 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.
 ### Added
 - Initial Rust multi-crate architecture (`volt-model`, `volt-core`, `volt-ui`, `volt-app`, `volt-gallery`).
 - Multi-vendor peripheral engine covering 2.4 GHz HID dongles, Logitech HID++ 1.0/2.0, Bluetooth/BLE & Apple AirPods proximity frames, Xbox One GIP (`Windows.Gaming.Input`), Xbox 360 (`XInput`), and `devices.ini` custom rules.
-- Windows 11 Direct2D + Transient Acrylic quick flyout (`Compact` & `Detailed` views, inline IME rename, 7-icon override), Fluent 3-level context menu, layered taskbar inline bar, desktop mini widget, Adaptive Polling scheduler, and Smart Fullscreen DND.
+- Windows 11 Direct2D + Transient Acrylic quick flyout (`Compact` / 简约 & `Pro` / 专业 views, inline IME rename, 7-icon override), Fluent 3-level context menu, layered taskbar inline bar, desktop mini widget, Adaptive Polling scheduler, and Smart Fullscreen DND.

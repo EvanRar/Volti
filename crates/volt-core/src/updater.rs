@@ -8,7 +8,7 @@ use windows::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MoveFileExW
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::core::{PCSTR, PCWSTR, s, w};
 
-pub const GITHUB_REPO: &str = "EvanR/Volti";
+pub const GITHUB_REPO: &str = "EvanRar/Volti";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const WINHTTP_ACCESS_TYPE_DEFAULT_PROXY: u32 = 0;
@@ -615,7 +615,7 @@ mod tests {
     fn parses_github_release_json_and_sha256sums() {
         let json = r#"{
           "tag_name": "v0.2.1",
-          "html_url": "https://github.com/EvanR/Volti/releases/tag/v0.2.1",
+          "html_url": "https://github.com/EvanRar/Volti/releases/tag/v0.2.1",
           "assets": [
             {"name": "Volti-Setup-v0.2.1-x64.exe", "browser_download_url": "https://example.com/setup.exe"},
             {"name": "volti.exe", "browser_download_url": "https://example.com/volti.exe"},
@@ -625,7 +625,7 @@ mod tests {
         let (ver, tag, html, exe, sums, inline) = parse_release_json(json).expect("release json");
         assert_eq!(ver, "0.2.1");
         assert_eq!(tag, "v0.2.1");
-        assert_eq!(html.as_deref(), Some("https://github.com/EvanR/Volti/releases/tag/v0.2.1"));
+        assert_eq!(html.as_deref(), Some("https://github.com/EvanRar/Volti/releases/tag/v0.2.1"));
         assert_eq!(exe.as_deref(), Some("https://example.com/volti.exe"));
         assert_eq!(sums.as_deref(), Some("https://example.com/SHA256SUMS.txt"));
         assert!(inline.is_none());

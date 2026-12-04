@@ -2,7 +2,7 @@
 
 **Volti** 原生内置统一外设协议表（`volt-core/src/protocols.rs`）、罗技 HID++ 1.0/2.0 扫描器（`hidpp.rs`）、Windows 蓝牙 / BLE 与 AirPods 广播解码（`bluetooth.rs`）、Xbox One GIP + Xbox 360 XInput（`gamepad_os.rs`），以及无需重编译即可扩展的自定义规则引擎（`devices.ini`）。
 
-> 说明：无线外设硬件版本与接收器固件众多，未实际接入过的细分型号可能需要在具体设备上进一步校准。如遇到未识别或数值不准，欢迎使用面板内的 **设置 → 导出硬件诊断报告 (`probe.txt`)** 或 `volti.exe --probe`，并通过 [Device Support Request](https://github.com/EvanR/Volti/issues/new/choose) 提交适配。
+> 说明：无线外设硬件版本与接收器固件众多，未实际接入过的细分型号可能需要在具体设备上进一步校准。如遇到未识别或数值不准，欢迎使用面板内的 **设置 → 导出硬件诊断报告 (`probe.txt`)** 或 `volti.exe --probe`，并通过 [Device Support Request](https://github.com/EvanRar/Volti/issues/new/choose) 提交适配。
 
 ---
 

@@ -53,7 +53,7 @@ pub struct TaskbarBarWindow {
 
 struct BarState {
     host_hwnd: HWND,
-    canvas: D2dCanvas,
+    canvas: Option<D2dCanvas>,
     cfg: AppConfig,
     devices: Vec<DeviceSnapshot>,
     hovered: bool,
@@ -64,6 +64,7 @@ struct BarState {
     last_w: i32,
     last_h: i32,
     last_dpi: f32,
+    last_render_sig: u64,
 }
 
 impl TaskbarBarWindow {
@@ -75,7 +76,7 @@ impl TaskbarBarWindow {
         ensure_class_registered();
         let state = Box::new(BarState {
             host_hwnd,
-            canvas: D2dCanvas::new()?,
+            canvas: None,
             cfg: cfg.clone(),
             devices: devices.to_vec(),
             hovered: false,
@@ -86,6 +87,7 @@ impl TaskbarBarWindow {
             last_w: 0,
             last_h: 0,
             last_dpi: unsafe { GetDpiForSystem() as f32 }.max(96.0),
+            last_render_sig: 0,
         });
 
         let owner_tray = unsafe {
@@ -114,7 +116,7 @@ impl TaskbarBarWindow {
         crate::disable_window_ime(hwnd);
 
         unsafe {
-            let _ = SetTimer(Some(hwnd), TIMER_DOCK_SYNC, 400, None);
+            let _ = SetTimer(Some(hwnd), TIMER_DOCK_SYNC, 1000, None);
         }
 
         let mut bar = Self { hwnd, state };
@@ -125,7 +127,11 @@ impl TaskbarBarWindow {
     pub fn sync(&mut self, cfg: &AppConfig, devices: &[DeviceSnapshot]) {
         self.state.cfg = cfg.clone();
         self.state.devices = devices.to_vec();
-        self.state.update_layout_and_render(self.hwnd, true);
+        let sig = self.state.compute_render_signature();
+        let changed = sig != self.state.last_render_sig;
+        if self.state.update_layout_and_render(self.hwnd, changed) && changed {
+            self.state.last_render_sig = sig;
+        }
     }
 
     pub fn anchor_x_center(&self) -> Option<i32> {
@@ -158,6 +164,35 @@ impl Drop for TaskbarBarWindow {
 }
 
 impl BarState {
+    fn compute_render_signature(&self) -> u64 {
+        let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+        let mut mix = |bytes: &[u8]| {
+            for &b in bytes {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x0100_0000_01B3);
+            }
+        };
+        mix(&[
+            self.cfg.taskbar_bar_enabled as u8,
+            self.cfg.taskbar_bar_style as u8,
+            self.cfg.theme_mode as u8,
+            self.cfg.locale as u8,
+            self.hovered as u8,
+            detect_taskbar_dark_mode() as u8,
+        ]);
+        for d in &self.devices {
+            mix(d.id.as_bytes());
+            mix(&[
+                d.kind as u8,
+                d.battery.percent().unwrap_or(255),
+                d.power_state as u8,
+                d.connection_state as u8,
+                d.show_in_widget as u8,
+            ]);
+        }
+        h
+    }
+
     fn update_layout_and_render(&mut self, hwnd: HWND, force_repaint: bool) -> bool {
         let Some((x_px, y_px, w_px, h_px, dpi)) = self.compute_dock_geometry(hwnd) else {
             if self.visible {
@@ -214,8 +249,14 @@ impl BarState {
         let locale = self.cfg.locale;
         let devices = self.devices.clone();
 
-        let rendered = self
-            .canvas
+        let mut canvas = match self.canvas.take() {
+            Some(c) => c,
+            None => match D2dCanvas::new() {
+                Ok(c) => c,
+                Err(_) => return false,
+            },
+        };
+        let rendered = canvas
             .render_layered(hwnd, x_px, y_px, w_px, h_px, dpi, |c| {
                 // Use 1/255 alpha when idle so the bar blends seamlessly into any Win11 taskbar
                 // wallpaper/tint without drawing a distracting box, while remaining 100% hittable.
@@ -246,6 +287,7 @@ impl BarState {
                 }
             })
             .is_ok();
+        drop(canvas);
 
         if rendered {
             unsafe {
