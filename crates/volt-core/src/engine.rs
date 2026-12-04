@@ -80,7 +80,52 @@ struct CachedDevice {
     last_seen: Instant,
     is_present_now: bool,
     last_live_pct: Option<u8>,
+    was_asleep: bool,
+    consecutive_rises: u8,
     inferred_charging_until: Option<Instant>,
+}
+
+fn update_charging_inference(
+    prev_live_pct: Option<u8>,
+    prev_was_asleep: bool,
+    prev_rises: u8,
+    prev_until: Option<Instant>,
+    prev_elapsed_secs: Option<u64>,
+    raw_power: PowerState,
+    raw_asleep: bool,
+    raw_pct: Option<u8>,
+    now: Instant,
+) -> (Option<u8>, bool, u8, Option<Instant>) {
+    let mut rises = prev_rises;
+    let mut until = prev_until.filter(|&u| now < u);
+
+    if raw_power == PowerState::Charging || raw_power == PowerState::Full {
+        rises = 0;
+        until = None;
+    } else if raw_asleep
+        || prev_was_asleep
+        || prev_elapsed_secs.is_none_or(|s| s > 120)
+    {
+        rises = 0;
+        until = None;
+    } else if let (Some(new_pct), Some(old_pct)) = (raw_pct, prev_live_pct) {
+        if new_pct > old_pct && (new_pct - old_pct) <= 5 {
+            rises = rises.saturating_add(1);
+            if rises >= 2 {
+                until = Some(now + Duration::from_secs(90));
+            }
+        } else if new_pct < old_pct {
+            rises = 0;
+            until = None;
+        }
+    }
+
+    let next_live_pct = if !raw_asleep && raw_pct.is_some() {
+        raw_pct
+    } else {
+        prev_live_pct
+    };
+    (next_live_pct, raw_asleep, rises, until)
 }
 
 #[derive(Debug)]
@@ -349,25 +394,22 @@ impl VoltEngine {
                 raw.battery_percent = p.last_raw.battery_percent;
             }
             let prev_live_pct = prev.and_then(|p| p.last_live_pct);
-            let mut inferred_charging_until =
-                prev.and_then(|p| p.inferred_charging_until).filter(|&u| now < u);
-            if raw.power_state == PowerState::Charging || raw.power_state == PowerState::Full {
-                inferred_charging_until = None;
-            } else if !raw.asleep
-                && let Some(new_pct) = raw.battery_percent
-                && let Some(old_pct) = prev_live_pct
-            {
-                if new_pct > old_pct && (new_pct - old_pct) <= 15 {
-                    inferred_charging_until = Some(now + Duration::from_secs(180));
-                } else if new_pct < old_pct {
-                    inferred_charging_until = None;
-                }
-            }
-            let last_live_pct = if !raw.asleep && raw.battery_percent.is_some() {
-                raw.battery_percent
-            } else {
-                prev_live_pct
-            };
+            let prev_was_asleep = prev.is_some_and(|p| p.was_asleep);
+            let prev_rises = prev.map_or(0, |p| p.consecutive_rises);
+            let prev_until = prev.and_then(|p| p.inferred_charging_until);
+            let prev_elapsed_secs = prev.map(|p| now.duration_since(p.last_seen).as_secs());
+            let (last_live_pct, was_asleep, consecutive_rises, inferred_charging_until) =
+                update_charging_inference(
+                    prev_live_pct,
+                    prev_was_asleep,
+                    prev_rises,
+                    prev_until,
+                    prev_elapsed_secs,
+                    raw.power_state,
+                    raw.asleep,
+                    raw.battery_percent,
+                    now,
+                );
             self.retained.insert(
                 key,
                 CachedDevice {
@@ -376,6 +418,8 @@ impl VoltEngine {
                     last_seen: now,
                     is_present_now: true,
                     last_live_pct,
+                    was_asleep,
+                    consecutive_rises,
                     inferred_charging_until,
                 },
             );
@@ -916,5 +960,76 @@ fn fallback_protocol_label(raw: &RawReading) -> String {
         format!("{base} · {:04X}:{:04X}", raw.vid, raw.pid)
     } else {
         base.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn charging_inference_ignores_unplug_wakeup_jump_and_requires_consecutive_rises() {
+        let t0 = Instant::now();
+        // Wakeup from sleep (prev_was_asleep = true) with higher % (89 -> 94) must NOT infer charging.
+        let (pct, asleep, rises, until) = update_charging_inference(
+            Some(89),
+            true,
+            0,
+            None,
+            Some(20),
+            PowerState::Discharging,
+            false,
+            Some(94),
+            t0,
+        );
+        assert_eq!(pct, Some(94));
+        assert!(!asleep);
+        assert_eq!(rises, 0);
+        assert!(until.is_none());
+
+        // Continuously awake: 1st rise (+2%) arms counter=1 without falsely triggering charging.
+        let (pct, asleep, rises, until) = update_charging_inference(
+            pct,
+            asleep,
+            rises,
+            until,
+            Some(15),
+            PowerState::Discharging,
+            false,
+            Some(96),
+            t0 + Duration::from_secs(15),
+        );
+        assert_eq!(rises, 1);
+        assert!(until.is_none());
+
+        // 2nd consecutive live rise (+2%) infers charging for 90s.
+        let (pct, asleep, rises, until) = update_charging_inference(
+            pct,
+            asleep,
+            rises,
+            until,
+            Some(15),
+            PowerState::Discharging,
+            false,
+            Some(98),
+            t0 + Duration::from_secs(30),
+        );
+        assert_eq!(rises, 2);
+        assert!(until.is_some());
+
+        // Drop in battery clears charging inference immediately.
+        let (_, _, rises, until) = update_charging_inference(
+            pct,
+            asleep,
+            rises,
+            until,
+            Some(15),
+            PowerState::Discharging,
+            false,
+            Some(97),
+            t0 + Duration::from_secs(45),
+        );
+        assert_eq!(rises, 0);
+        assert!(until.is_none());
     }
 }

@@ -1364,15 +1364,17 @@ fn draw_device_detail_body(
         c.stroke_rounded_rect(cap_r, 6.0, 1.5, dpi, theme.accent);
 
         if let Some(((text, sel_start, sel_end), caret_on)) = edit_state {
+            let safe_start = (*sel_start).min(text.len());
+            let safe_end = (*sel_end).min(text.len());
             let text_r = RectF::new(cap_r.x + 10.0, cap_r.y, cap_r.width - 20.0, cap_r.height);
-            let w0 = if *sel_start > 0 {
-                c.measure_text(&text[..*sel_start], TextStyle::SettingLabel, false)
+            let w0 = if safe_start > 0 && text.is_char_boundary(safe_start) {
+                c.measure_text(&text[..safe_start], TextStyle::SettingLabel, false)
                     .width
             } else {
                 0.0
             };
-            let w1 = if *sel_end > 0 {
-                c.measure_text(&text[..*sel_end], TextStyle::SettingLabel, false)
+            let w1 = if safe_end > 0 && text.is_char_boundary(safe_end) {
+                c.measure_text(&text[..safe_end], TextStyle::SettingLabel, false)
                     .width
             } else {
                 0.0
@@ -1380,7 +1382,7 @@ fn draw_device_detail_body(
             let scroll_x = (w1 - (text_r.width - 4.0)).max(0.0);
 
             c.push_clip(text_r);
-            if *sel_start != *sel_end && w1 > w0 {
+            if safe_start != safe_end && w1 > w0 {
                 let sel_x0 = (text_r.x + w0 - scroll_x).max(text_r.x);
                 let sel_x1 = (text_r.x + w1 - scroll_x).min(text_r.right());
                 if sel_x1 > sel_x0 {

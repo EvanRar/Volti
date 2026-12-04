@@ -75,7 +75,7 @@ impl AdaptiveScheduler {
                 entry.consecutive_failures = (entry.consecutive_failures + 1).min(5);
                 let backoff = (base_secs as u64)
                     .saturating_mul(1u64 << entry.consecutive_failures.min(3))
-                    .min(300);
+                    .min(45);
                 entry.next_due = now + Duration::from_secs(backoff);
             } else {
                 entry.consecutive_failures = 0;
@@ -153,11 +153,18 @@ mod tests {
         let t0 = Instant::now();
         let dev_normal = mk_dev("pad", 85, PowerState::Discharging);
         sched.update_after_poll(t0, &[dev_normal], &HashMap::new());
-        assert_eq!(sched.next_wait_ms(t0), 90_000);
+        assert_eq!(sched.next_wait_ms(t0), 30_000);
 
         let dev_urgent = mk_dev("pad", 3, PowerState::Discharging);
         sched.update_after_poll(t0, &[dev_urgent], &HashMap::new());
         assert_eq!(sched.next_wait_ms(t0), 15_000);
+
+        let mut dev_stale = mk_dev("pad", 85, PowerState::Discharging);
+        dev_stale.connection_state = ConnectionState::Stale;
+        for _ in 0..4 {
+            sched.update_after_poll(t0, &[dev_stale.clone()], &HashMap::new());
+        }
+        assert!(sched.next_wait_ms(t0) <= 45_000);
 
         sched.set_display_policy(true, true);
         assert_eq!(sched.next_wait_ms(t0), DISPLAY_OFF_SLEEP_MS);

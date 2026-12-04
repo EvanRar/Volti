@@ -3,6 +3,13 @@
 All notable changes to **Volti · 伏微** are documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.4] - 2026-12-04
+
+### Fixed
+- **Crash Fix on Chinese / Multi-Byte Bluetooth Device Names**: Replaced unsafe UTF-8 byte-index slicing in `clean_bt_name` (which panicked when substring lengths landed inside multi-byte characters such as `"蓝牙耳机"`) with char-boundary-safe truncation (`checked_sub` + `is_char_boundary`), and guarded inline rename selection slicing in `flyout.rs`.
+- **Eliminated False Post-Unplug "Charging" Popups**: Refined charging-rise inference so post-sleep wakeup jumps and single-poll percentage rebounds no longer falsely trigger "Charging"; requires two consecutive live rises while continuously online.
+- **Automatic Background Taskbar Refresh on Cable Plug/Unplug**: Shortened default adaptive background cadence (`15–30s`, capped `Stale` backoff at `45s`) and listened to `DBT_DEVNODES_CHANGED` with dual `700 ms` + `2800 ms` follow-up rescans so taskbar widgets update automatically without opening the flyout.
+
 ## [0.2.3] - 2026-12-04
 
 ### Added & Improved

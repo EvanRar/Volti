@@ -86,6 +86,8 @@ const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
 const TIMER_DEBOUNCE_HOTPLUG: usize = 10;
 const TIMER_DEBOUNCE_RESUME: usize = 11;
 const TIMER_AUTO_UPDATE: usize = 12;
+const TIMER_DEBOUNCE_HOTPLUG_FOLLOWUP: usize = 13;
+const DBT_DEVNODES_CHANGED: u32 = 0x0007;
 const GUID_CONSOLE_DISPLAY_STATE: GUID = GUID::from_u128(0x6FE69556_704A_47A0_8F24_C28D936FDA47);
 const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
 
@@ -1054,11 +1056,16 @@ unsafe extern "system" fn host_wnd_proc(
         }
         WM_DEVICECHANGE => {
             let ev = wparam.0 as u32;
-            if ev == DBT_DEVICEARRIVAL || ev == DBT_DEVICEREMOVECOMPLETE {
+            if ev == DBT_DEVICEARRIVAL || ev == DBT_DEVICEREMOVECOMPLETE || ev == DBT_DEVNODES_CHANGED
+            {
                 let hdr = lparam.0 as *const DEV_BROADCAST_HDR;
-                if hdr.is_null() || unsafe { (*hdr).dbch_devicetype } == DBT_DEVTYP_DEVICEINTERFACE {
+                if ev == DBT_DEVNODES_CHANGED
+                    || hdr.is_null()
+                    || unsafe { (*hdr).dbch_devicetype } == DBT_DEVTYP_DEVICEINTERFACE
+                {
                     unsafe {
-                        let _ = SetTimer(Some(hwnd), TIMER_DEBOUNCE_HOTPLUG, 600, None);
+                        let _ = SetTimer(Some(hwnd), TIMER_DEBOUNCE_HOTPLUG, 700, None);
+                        let _ = SetTimer(Some(hwnd), TIMER_DEBOUNCE_HOTPLUG_FOLLOWUP, 2800, None);
                     }
                 }
             }
@@ -1090,7 +1097,10 @@ unsafe extern "system" fn host_wnd_proc(
             LRESULT(1)
         }
         WM_TIMER => {
-            if wparam.0 == TIMER_DEBOUNCE_HOTPLUG || wparam.0 == TIMER_DEBOUNCE_RESUME {
+            if wparam.0 == TIMER_DEBOUNCE_HOTPLUG
+                || wparam.0 == TIMER_DEBOUNCE_RESUME
+                || wparam.0 == TIMER_DEBOUNCE_HOTPLUG_FOLLOWUP
+            {
                 unsafe {
                     let _ = KillTimer(Some(hwnd), wparam.0);
                 }
