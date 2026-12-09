@@ -17,7 +17,7 @@ mod widget;
 
 use flyout::{
     FEVT_APPLY_UPDATE, FEVT_CHECK_UPDATES, FEVT_CONFIG_CHANGED, FEVT_EXPORT_PROBE,
-    FEVT_REFRESH_NOW, FlyoutWindow, WM_VOLT_FLYOUT_EVENT,
+    FEVT_REFRESH_NOW, FEVT_SKIP_UPDATE, FlyoutWindow, WM_VOLT_FLYOUT_EVENT,
 };
 use menu::{
     FluentMenuWindow, MCMD_CHECK_UPDATES, MCMD_EXIT, MCMD_OPEN_FLYOUT, MCMD_OPEN_SETTINGS,
@@ -40,7 +40,7 @@ use volt_core::{
     AdaptiveScheduler, AppConfig, CURRENT_VERSION, NotificationEngine, NotificationEvent,
     NotificationKind, PassiveHidWatcher, UpdateCheckResult, UpdateInfo, VoltEngine,
     check_for_updates, cleanup_old_executable, detect_smart_dnd, download_and_install_update,
-    format_refresh_label,
+    format_refresh_label, unix_now_secs,
 };
 use volt_model::{
     BackdropMode, DeviceSnapshot, DndState, FlyoutMode, Locale, PowerState, RefreshPolicy,
@@ -104,6 +104,7 @@ const GUID_DEVINTERFACE_USB_DEVICE: GUID = GUID::from_u128(0xA5DCBF10_6530_11D2_
 const GUID_DEVINTERFACE_BLUETOOTH_DEVICE: GUID =
     GUID::from_u128(0x00F40965_E89D_4487_9890_87C3ABB211F4);
 const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
+const NIN_BALLOONUSERCLICK: u32 = 0x0405;
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -146,6 +147,7 @@ struct SharedState {
     latest_devices: Vec<DeviceSnapshot>,
     latest_dnd: DndState,
     latest_drain_rates: HashMap<String, u32>,
+    latest_endurance_anchors: HashMap<String, (u64, u8, u64)>,
     pending_notifications: VecDeque<NotificationEvent>,
 }
 
@@ -164,7 +166,8 @@ fn main() {
     }
 
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--updated") {
+    let is_updated_relaunch = args.iter().any(|a| a == "--updated");
+    if is_updated_relaunch {
         cleanup_old_executable(true);
     }
 
@@ -181,7 +184,25 @@ fn main() {
     let show_on_launch = args.iter().any(|a| a == "--show");
 
     let show_msg_id = unsafe { RegisterWindowMessageW(w!("VoltiShowFlyoutMsg")) };
-    let mutex = unsafe { CreateMutexW(None, true, w!("Local\\VoltiBatteryMonitorSingleInstance")) };
+    let mut mutex = unsafe { CreateMutexW(None, true, w!("Local\\VoltiBatteryMonitorSingleInstance")) };
+    if is_updated_relaunch && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        for _ in 0..40 {
+            if let Ok(m) = mutex
+                && !m.is_invalid()
+            {
+                unsafe {
+                    let _ = CloseHandle(m);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            mutex = unsafe {
+                CreateMutexW(None, true, w!("Local\\VoltiBatteryMonitorSingleInstance"))
+            };
+            if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+                break;
+            }
+        }
+    }
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         if let Ok(existing) = unsafe { FindWindowW(w!("VoltiHostWindow"), PCWSTR::null()) }
             && !existing.is_invalid()
@@ -323,6 +344,8 @@ struct HostAppState {
     hpower_notify: HPOWERNOTIFY,
     was_user_idle: bool,
     update_busy: bool,
+    auto_update_initial_done: bool,
+    pending_update_balloon: bool,
     latest_update: Option<UpdateInfo>,
     last_snapshot_at: Option<Instant>,
 }
@@ -339,6 +362,7 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
         latest_devices: Vec::new(),
         latest_dnd: DndState::Inactive,
         latest_drain_rates: HashMap::new(),
+        latest_endurance_anchors: HashMap::new(),
         pending_notifications: VecDeque::new(),
     }));
     let stop_flag = Arc::new(AtomicBool::new(false));
@@ -476,6 +500,8 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
         hpower_notify,
         was_user_idle: false,
         update_busy: false,
+        auto_update_initial_done: false,
+        pending_update_balloon: false,
         latest_update: None,
         last_snapshot_at: None,
     });
@@ -483,9 +509,7 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
     unsafe {
         SetWindowLongPtrW(host_hwnd, GWLP_USERDATA, (&*host_state) as *const HostAppState as isize);
         let _ = SetTimer(Some(host_hwnd), TIMER_IDLE_WATCH, 5_000, None);
-        if host_state.cfg.auto_check_updates {
-            let _ = SetTimer(Some(host_hwnd), TIMER_AUTO_UPDATE, 300_000, None);
-        }
+        let _ = SetTimer(Some(host_hwnd), TIMER_AUTO_UPDATE, 90_000, None);
     }
 
     if show_on_launch {
@@ -585,10 +609,12 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
 
                 {
                     let rates = engine.learned_drain_rates();
+                    let anchors = engine.endurance_anchors();
                     let mut g = worker_shared.lock().unwrap();
                     g.latest_devices = poll_res.devices;
                     g.latest_dnd = dnd;
                     g.latest_drain_rates = rates;
+                    g.latest_endurance_anchors = anchors;
                     for ev in events {
                         g.pending_notifications.push_back(ev);
                     }
@@ -732,9 +758,10 @@ impl HostAppState {
         }
         self.update_busy = true;
         if !quiet {
+            self.cfg.skipped_update_version = None;
             let zh = self.cfg.locale == Locale::ZhCn;
             self.flyout.set_update_state(
-                Some(if zh { "正在检查 GitHub 更新..." } else { "Checking for updates..." }.to_string()),
+                Some(if zh { "正在检查更新..." } else { "Checking for updates..." }.to_string()),
                 None,
                 true,
             );
@@ -854,29 +881,43 @@ unsafe extern "system" fn host_wnd_proc(
 
     match msg {
         WM_VOLT_SNAPSHOT_READY => {
-            let (devices, dnd, rates, events) = {
+            let (devices, dnd, rates, anchors, events) = {
                 let mut g = st.shared.lock().unwrap();
                 let evs: Vec<NotificationEvent> = g.pending_notifications.drain(..).collect();
                 (
                     g.latest_devices.clone(),
                     g.latest_dnd,
                     g.latest_drain_rates.clone(),
+                    g.latest_endurance_anchors.clone(),
                     evs,
                 )
             };
             st.last_snapshot_at = Some(Instant::now());
-            let mut rates_changed = false;
+            let mut prefs_changed = false;
             for (id, rate) in rates {
                 let prefs = st.cfg.devices.entry(id).or_default();
                 if prefs
                     .drain_rate_hundredths
-                    .is_none_or(|old| old.abs_diff(rate) >= 10)
+                    .is_none_or(|old| old.abs_diff(rate) >= 5)
                 {
                     prefs.drain_rate_hundredths = Some(rate);
-                    rates_changed = true;
+                    prefs_changed = true;
                 }
             }
-            if rates_changed {
+            for (id, (ts, pct, active_secs)) in anchors {
+                let prefs = st.cfg.devices.entry(id).or_default();
+                let pct_changed = prefs.endurance_anchor_pct != Some(pct)
+                    || prefs.endurance_anchor_ts.is_none_or(|old_ts| old_ts != ts);
+                let active_jumped = active_secs
+                    >= prefs.endurance_active_secs.unwrap_or(0).saturating_add(900);
+                if pct_changed || active_jumped {
+                    prefs.endurance_anchor_ts = Some(ts);
+                    prefs.endurance_anchor_pct = Some(pct);
+                    prefs.endurance_active_secs = Some(active_secs);
+                    prefs_changed = true;
+                }
+            }
+            if prefs_changed {
                 let _ = st.cfg.save_default();
                 if let Ok(mut g) = st.shared.lock() {
                     g.cfg = st.cfg.clone();
@@ -893,6 +934,25 @@ unsafe extern "system" fn host_wnd_proc(
             if !events.is_empty() {
                 st.dispatch_notifications(events);
             }
+            if st.pending_update_balloon
+                && st.dnd_state == DndState::Inactive
+                && st.cfg.notifications_enabled
+                && let Some(ref info) = st.latest_update
+            {
+                st.pending_update_balloon = false;
+                let zh = st.cfg.locale == Locale::ZhCn;
+                let title = if zh {
+                    format!("Volti 有新版本 v{}", info.version)
+                } else {
+                    format!("Volti Update v{}", info.version)
+                };
+                let body = if zh {
+                    "点击此处查看更新内容并确认自动升级".to_string()
+                } else {
+                    "Click to review release notes and update".to_string()
+                };
+                st.tray.show_balloon(&title, &body);
+            }
             if !st.flyout.is_visible() && !st.menu.as_ref().is_some_and(|m| m.is_visible()) {
                 unsafe {
                     let _ = K32EmptyWorkingSet(GetCurrentProcess());
@@ -908,6 +968,11 @@ unsafe extern "system" fn host_wnd_proc(
                 match *outcome {
                     UpdateOutcome::Checked { quiet, result } => match result {
                         UpdateCheckResult::UpToDate { latest, .. } => {
+                            st.cfg.last_update_check_unix = unix_now_secs();
+                            let _ = st.cfg.save_default();
+                            if let Ok(mut g) = st.shared.lock() {
+                                g.cfg = st.cfg.clone();
+                            }
                             if !quiet {
                                 let msg = if zh {
                                     format!("当前已为最新版 (v{latest})")
@@ -921,21 +986,39 @@ unsafe extern "system" fn host_wnd_proc(
                         }
                         UpdateCheckResult::Available(info) => {
                             let ver = info.version.clone();
+                            st.cfg.last_update_check_unix = unix_now_secs();
+                            let _ = st.cfg.save_default();
+                            if let Ok(mut g) = st.shared.lock() {
+                                g.cfg = st.cfg.clone();
+                            }
                             st.latest_update = Some(info.clone());
-                            let msg = if zh {
-                                format!("发现新版本 v{ver}，点击按钮即可升级")
+                            let is_skipped = quiet
+                                && st.cfg.skipped_update_version.as_deref() == Some(ver.as_str());
+                            let msg = if quiet {
+                                None
+                            } else if zh {
+                                Some(format!("发现新版本 v{ver}，点击按钮即可升级"))
                             } else {
-                                format!("Update v{ver} ready to install")
+                                Some(format!("Update v{ver} ready to install"))
                             };
-                            st.flyout.set_update_state(Some(msg), Some(info), false);
-                            if quiet && st.cfg.notifications_enabled {
-                                let title = if zh { "Volti 有新版本可用" } else { "Volti Update Available" };
-                                let body = if zh {
-                                    format!("v{ver} 已发布，可在设置页一键校验并升级")
+                            st.flyout.set_update_state(msg, Some(info), false);
+                            st.flyout.set_update_banner_dismissed(is_skipped);
+                            if !is_skipped && quiet && st.cfg.notifications_enabled {
+                                if st.dnd_state == DndState::Inactive {
+                                    let title = if zh {
+                                        format!("Volti 有新版本 v{ver}")
+                                    } else {
+                                        format!("Volti Update v{ver}")
+                                    };
+                                    let body = if zh {
+                                        "点击查看更新内容并确认自动升级"
+                                    } else {
+                                        "Click to review release notes and update"
+                                    };
+                                    st.tray.show_balloon(&title, body);
                                 } else {
-                                    format!("Version {ver} is ready in Settings")
-                                };
-                                st.tray.show_balloon(title, &body);
+                                    st.pending_update_balloon = true;
+                                }
                             }
                         }
                         UpdateCheckResult::Error(err) => {
@@ -1010,6 +1093,12 @@ unsafe extern "system" fn host_wnd_proc(
                     }
                     st.show_context_menu(hwnd, pt);
                 }
+            } else if ev == NIN_BALLOONUSERCLICK && st.latest_update.is_some() {
+                st.flyout.set_update_banner_dismissed(false);
+                st.taskbar_bar.hide_hover_tip();
+                st.hide_context_menu();
+                st.flyout
+                    .show_at_anchor(false, st.taskbar_bar.anchor_x_center());
             }
             LRESULT(0)
         }
@@ -1174,6 +1263,13 @@ unsafe extern "system" fn host_wnd_proc(
                 }
                 FEVT_CHECK_UPDATES => st.start_update_check(hwnd, false),
                 FEVT_APPLY_UPDATE => st.start_update_install(hwnd),
+                FEVT_SKIP_UPDATE => {
+                    if let Some(info) = st.latest_update.clone() {
+                        st.cfg.skipped_update_version = Some(info.version);
+                        st.pending_update_balloon = false;
+                        st.sync_all_views(hwnd);
+                    }
+                }
                 _ => {}
             }
             LRESULT(0)
@@ -1276,11 +1372,19 @@ unsafe extern "system" fn host_wnd_proc(
                     }
                 }
             } else if wparam.0 == TIMER_AUTO_UPDATE {
-                unsafe {
-                    let _ = KillTimer(Some(hwnd), wparam.0);
+                if !st.auto_update_initial_done {
+                    st.auto_update_initial_done = true;
+                    unsafe {
+                        let _ = SetTimer(Some(hwnd), TIMER_AUTO_UPDATE, 3_600_000, None);
+                    }
                 }
-                if st.cfg.auto_check_updates {
-                    st.start_update_check(hwnd, true);
+                let interval_hours = st.cfg.update_check_interval_hours;
+                if interval_hours > 0 {
+                    let due = unix_now_secs().saturating_sub(st.cfg.last_update_check_unix)
+                        >= u64::from(interval_hours) * 3600;
+                    if due {
+                        st.start_update_check(hwnd, true);
+                    }
                 }
             }
             LRESULT(0)

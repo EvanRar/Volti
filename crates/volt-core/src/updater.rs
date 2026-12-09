@@ -4,6 +4,7 @@
 
 use core::ffi::c_void;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MoveFileExW};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -43,6 +44,15 @@ pub struct UpdateInfo {
     pub download_url: String,
     pub fallback_download_url: Option<String>,
     pub sha256: Option<String>,
+    pub release_notes: Option<String>,
+}
+
+/// Returns current wall-clock Unix epoch seconds (0 if system clock precedes 1970).
+pub fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -599,7 +609,17 @@ pub fn parse_sha256sums(text: &str, target_filename: &str) -> Option<String> {
     None
 }
 
-pub fn parse_release_json(json: &str) -> Option<(String, String, Option<String>, Option<String>, Option<String>, Option<String>)> {
+pub fn parse_release_json(
+    json: &str,
+) -> Option<(
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+)> {
     let tag = extract_top_level_json_string(json, "tag_name")
         .or_else(|| extract_top_level_json_string(json, "version"))
         .or_else(|| extract_json_string_after(json, "tag_name"))?;
@@ -612,8 +632,46 @@ pub fn parse_release_json(json: &str) -> Option<(String, String, Option<String>,
     let inline_sha = extract_top_level_json_string(json, "sha256")
         .map(|s| s.to_ascii_lowercase())
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+    let release_notes = extract_top_level_json_string(json, "body")
+        .and_then(|b| summarize_release_body(&b));
 
-    Some((ver, tag, html_url, exe_url, sums_url, inline_sha))
+    Some((ver, tag, html_url, exe_url, sums_url, inline_sha, release_notes))
+}
+
+fn summarize_release_body(body: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    for raw in body.lines() {
+        let mut t = raw.trim();
+        if t.is_empty() || t.starts_with("<!--") || t.starts_with("---") {
+            continue;
+        }
+        t = t.trim_start_matches('#').trim();
+        t = t.trim_start_matches(['-', '*', '•']).trim();
+        let cleaned: String = t.replace("**", "").replace('`', "");
+        let cleaned = cleaned.trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        parts.push(cleaned.to_string());
+        if parts.len() >= 2 {
+            break;
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let joined = parts.join(" · ");
+    let mut out = String::new();
+    let mut count = 0usize;
+    for ch in joined.chars() {
+        if count >= 72 {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+        count += 1;
+    }
+    Some(out)
 }
 
 #[derive(Copy, Clone)]
@@ -669,7 +727,9 @@ fn check_single_feed(
     }
 
     let text = String::from_utf8_lossy(&bytes);
-    let Some((ver, tag, html_url, exe_url, sums_url, mut sha256)) = parse_release_json(&text) else {
+    let Some((ver, tag, html_url, exe_url, sums_url, mut sha256, release_notes)) =
+        parse_release_json(&text)
+    else {
         return UpdateCheckResult::Error("Invalid release metadata".to_string());
     };
 
@@ -714,6 +774,7 @@ fn check_single_feed(
         download_url,
         fallback_download_url,
         sha256,
+        release_notes,
     })
 }
 
@@ -876,13 +937,14 @@ mod tests {
             {"name": "SHA256SUMS.txt", "browser_download_url": "https://example.com/SHA256SUMS.txt"}
           ]
         }"#;
-        let (ver, tag, html, exe, sums, inline) = parse_release_json(json).expect("release json");
+        let (ver, tag, html, exe, sums, inline, notes) = parse_release_json(json).expect("release json");
         assert_eq!(ver, "0.2.1");
         assert_eq!(tag, "v0.2.1");
         assert_eq!(html.as_deref(), Some("https://github.com/EvanRar/Volti/releases/tag/v0.2.1"));
         assert_eq!(exe.as_deref(), Some("https://example.com/volti.exe"));
         assert_eq!(sums.as_deref(), Some("https://example.com/SHA256SUMS.txt"));
         assert!(inline.is_none());
+        assert!(notes.is_none());
 
         let sums_txt = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  Volti-Setup.exe\r\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  volti.exe\r\n";
         assert_eq!(
@@ -917,7 +979,8 @@ mod tests {
             {"browser_download_url": "https://gitee.com/Evanr5/Volti/releases/download/v0.2.2/SHA256SUMS.txt", "name": "SHA256SUMS.txt"}
           ]
         }"#;
-        let (ver, tag, html, exe, sums, inline) = parse_release_json(gitee_json).expect("gitee json");
+        let (ver, tag, html, exe, sums, inline, notes) =
+            parse_release_json(gitee_json).expect("gitee json");
         assert_eq!(ver, "0.2.2");
         assert_eq!(tag, "v0.2.2");
         assert!(html.is_none());
@@ -930,6 +993,23 @@ mod tests {
             Some("https://gitee.com/Evanr5/Volti/releases/download/v0.2.2/SHA256SUMS.txt")
         );
         assert!(inline.is_none());
+        assert_eq!(
+            notes.as_deref(),
+            Some("Release notes mentioning \"assets\" inside prose")
+        );
+    }
+
+    #[test]
+    fn release_body_strips_markdown_and_truncates_concisely() {
+        let json = r####"{
+          "tag_name": "v0.2.7",
+          "body": "### 更新内容\n- **修复** 全屏任务栏小组件浮动问题\n- **优化** 设置页面分组排版"
+        }"####;
+        let (_, _, _, _, _, _, notes) = parse_release_json(json).expect("release json");
+        assert_eq!(
+            notes.as_deref(),
+            Some("更新内容 · 修复 全屏任务栏小组件浮动问题")
+        );
     }
 
     #[test]

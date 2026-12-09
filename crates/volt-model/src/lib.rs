@@ -328,6 +328,7 @@ pub enum EnduranceEstimate {
     DayRange(u32, u32),
     Estimating,
     Charging,
+    Full,
     Unavailable,
     None,
 }
@@ -339,6 +340,8 @@ impl EnduranceEstimate {
             (Self::Estimating, Locale::EnUs) => "Estimating",
             (Self::Charging, Locale::ZhCn) => "充电中",
             (Self::Charging, Locale::EnUs) => "Charging",
+            (Self::Full, Locale::ZhCn) => "已充满",
+            (Self::Full, Locale::EnUs) => "Full",
             (Self::Unavailable, Locale::ZhCn) => "续航暂不可用",
             (Self::Unavailable, Locale::EnUs) => "Unavailable",
             (Self::None, Locale::ZhCn) => "暂无估算",
@@ -366,6 +369,8 @@ impl EnduranceEstimate {
             (Self::DayRange(a, b), _) => format!("{a}–{b}d"),
             (Self::Charging, Locale::ZhCn) => "充电".to_string(),
             (Self::Charging, Locale::EnUs) => "Chg".to_string(),
+            (Self::Full, Locale::ZhCn) => "满电".to_string(),
+            (Self::Full, Locale::EnUs) => "Full".to_string(),
             _ => "—".to_string(),
         }
     }

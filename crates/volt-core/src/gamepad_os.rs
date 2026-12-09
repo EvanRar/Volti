@@ -79,6 +79,21 @@ fn win_battery_status_name(s: WinBatteryStatus) -> &'static str {
     }
 }
 
+/// Returns `true` when Windows `Windows.Gaming.Input` reports a synthetic `100/1000` (10%)
+/// placeholder while XInput reports `BATTERY_TYPE_DISCONNECTED` (`00:00`).
+pub fn is_bogus_wgi_stub(
+    vid: u16,
+    pid: u16,
+    rem: i32,
+    full: i32,
+    xinput_pad: Option<XInputBatteryInformation>,
+) -> bool {
+    (vid == 0x3537 || (vid == 0x045E && pid == 0x02E0))
+        && rem == 100
+        && full == 1000
+        && xinput_pad.is_some_and(|b| b.battery_type == 0 && b.battery_level == 0)
+}
+
 /// Resolves accurate battery %, power state, estimation flag, and protocol label for WGI GIP,
 /// correcting third-party adapters (e.g. GameSir G7 Pro `3537:6701`) that report `100/1000` (10%)
 /// via WGI while XInput reports `Wired` or a finer/higher battery level.
@@ -236,10 +251,7 @@ pub fn poll_gaming_input_batteries(
             .map(|i| i.product.trim());
         let name = friendly_controller_name(vid, pid, &raw_name, usb_product);
 
-        let is_bogus_wgi_stub = vid == 0x3537
-            && rem == 100
-            && full == 1000
-            && xinput_pad.is_some_and(|b| b.battery_type == 0 && b.battery_level == 0);
+        let is_bogus_wgi_stub = is_bogus_wgi_stub(vid, pid, rem, full, xinput_pad);
 
         let xi_desc = xinput_pad.map_or_else(
             || "none".to_string(),
@@ -687,5 +699,20 @@ mod tests {
         assert_eq!(pct_w, 100);
         assert!(!est_w);
         assert_eq!(st_w, PowerState::Full);
+    }
+
+    #[test]
+    fn nova_2_lite_bt_spoofed_045e_02e0_100_over_1000_marks_bogus_only_when_xinput_empty() {
+        let empty_xi = Some(XInputBatteryInformation {
+            battery_type: 0,
+            battery_level: 0,
+        });
+        assert!(is_bogus_wgi_stub(0x045E, 0x02E0, 100, 1000, empty_xi));
+
+        let real_alkaline_xi = Some(XInputBatteryInformation {
+            battery_type: BATTERY_TYPE_ALKALINE,
+            battery_level: 0x01,
+        });
+        assert!(!is_bogus_wgi_stub(0x045E, 0x02E0, 100, 1000, real_alkaline_xi));
     }
 }

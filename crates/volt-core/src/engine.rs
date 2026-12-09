@@ -24,6 +24,7 @@ use crate::protocols::{
     query_protocol_entry,
 };
 use crate::serial_atk::poll_atk_serial_headsets;
+use crate::updater::unix_now_secs;
 use crate::user_rules::{UserRule, load_user_rules_from_file};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -550,6 +551,7 @@ impl VoltEngine {
 
     fn build_snapshots(&mut self, cfg: &AppConfig, now: Instant) -> Vec<DeviceSnapshot> {
         let ts_secs = now.duration_since(self.start_instant).as_secs();
+        let unix_secs = unix_now_secs();
         let mut snapshots: Vec<DeviceSnapshot> = Vec::with_capacity(self.retained.len());
 
         for (id, cached) in &self.retained {
@@ -575,16 +577,28 @@ impl VoltEngine {
             if prefs.is_some_and(|p| p.hidden) {
                 continue;
             }
-            if let Some(rate_hundredths) = prefs.and_then(|p| p.drain_rate_hundredths) {
-                self.endurance.seed_rate(id, rate_hundredths as f32 / 100.0);
+            if let Some(p) = prefs {
+                if let Some(rate_hundredths) = p.drain_rate_hundredths {
+                    self.endurance.seed_rate(id, rate_hundredths as f32 / 100.0);
+                }
+                if let (Some(ts), Some(pct)) = (p.endurance_anchor_ts, p.endurance_anchor_pct) {
+                    self.endurance
+                        .seed_anchor(id, ts, pct, p.endurance_active_secs.unwrap_or(0));
+                }
             }
             let effective_power = resolve_effective_power(cached, now);
 
             let endurance = if conn_state == ConnectionState::Offline {
                 volt_model::EnduranceEstimate::None
             } else {
-                self.endurance
-                    .record(id, ts_secs, raw.battery_percent, effective_power)
+                self.endurance.record(
+                    id,
+                    ts_secs,
+                    unix_secs,
+                    raw.battery_percent,
+                    effective_power,
+                    conn_state == ConnectionState::Online,
+                )
             };
 
             let refresh_policy = prefs.map(|p| p.refresh_policy).unwrap_or(RefreshPolicy::Adaptive);
@@ -645,9 +659,19 @@ impl VoltEngine {
         for id in self.retained.keys() {
             if let Some(rate) = self.endurance.learned_rate(id) {
                 let h = (rate * 100.0).round() as u32;
-                if (15..=5000).contains(&h) {
+                if (5..=4000).contains(&h) {
                     out.insert(id.clone(), h);
                 }
+            }
+        }
+        out
+    }
+
+    pub fn endurance_anchors(&self) -> HashMap<String, (u64, u8, u64)> {
+        let mut out = HashMap::new();
+        for id in self.retained.keys() {
+            if let Some(snap) = self.endurance.anchor_snapshot(id) {
+                out.insert(id.clone(), snap);
             }
         }
         out

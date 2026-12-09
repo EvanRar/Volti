@@ -6,7 +6,7 @@
     纯 Rust + Direct2D 打造 · 覆盖鼠标 / 键盘 / 耳机 / 手柄 / 音箱 · 支持 2.4GHz / 蓝牙 / 星闪 / Xbox 等协议 · 回收内存仅 <b>0.26 MB</b>（任务栏常驻 <b>1.02 MB</b>）、<b>0.01%</b> 空闲 CPU、<b>696.5 KB</b> 单文件即用
   </p>
   <p>
-    <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.6" src="https://img.shields.io/badge/release-v0.2.6-8CA3BE?style=flat-square" /></a>
+    <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.7" src="https://img.shields.io/badge/release-v0.2.7-8CA3BE?style=flat-square" /></a>
     <a href="LICENSE"><img alt="License GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0-007EC6?style=flat-square" /></a>
     <img alt="Platform Windows 10/11 x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-007EC6?style=flat-square" />
     <img alt="Binary 696.5 KB" src="https://img.shields.io/badge/size-696.5%20KB-44CC11?style=flat-square" />
@@ -67,7 +67,7 @@
 
 ---
 
-## 实测性能与体积（v0.2.6）
+## 实测性能与体积（v0.2.7）
 
 以下数据均基于 Release 产物（`dist/volti.exe`，Windows 11 x64，16 逻辑核心实机真实采样）：
 
@@ -88,11 +88,11 @@
 
 前往 [**GitHub Releases**](https://github.com/EvanRar/Volti/releases/latest) 或 [**国内镜像下载（Gitee Releases）**](https://gitee.com/Evanr5/Volti/releases) 选择以下任一方式获取：
 
-1. **安装版（推荐）**：下载 **`Volti-Setup-v0.2.6-x64.exe`**
+1. **安装版（推荐）**：下载 **`Volti-Setup-v0.2.7-x64.exe`**
    - 安装到 `%LOCALAPPDATA%\Programs\Volti`，**不弹出 UAC 权限框**；内置「简体中文 / English」语言选择框（按区域设置自动预选中文）；
    - 自动优雅关闭旧版本后覆盖升级，用户配置 `%APPDATA%\Volti\config.ini` 完整保留；
    - 支持从「Windows 设置 → 应用 → 已安装的应用」一键干净卸载。
-2. **绿色便携版**：下载 **`Volti-v0.2.6-x64-portable.zip`** 或单个 **`volti.exe`**
+2. **绿色便携版**：下载 **`Volti-v0.2.7-x64-portable.zip`** 或单个 **`volti.exe`**
    - 解压即运行；如需完全便携规则文件，将 `devices.ini` 放在 `volti.exe` 同目录即可。
 
 ---

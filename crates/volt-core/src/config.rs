@@ -24,6 +24,9 @@ pub struct DevicePrefs {
     pub custom_kind: Option<DeviceKind>,
     pub hidden: bool,
     pub drain_rate_hundredths: Option<u32>,
+    pub endurance_anchor_ts: Option<u64>,
+    pub endurance_anchor_pct: Option<u8>,
+    pub endurance_active_secs: Option<u64>,
 }
 
 impl Default for DevicePrefs {
@@ -38,6 +41,9 @@ impl Default for DevicePrefs {
             custom_kind: None,
             hidden: false,
             drain_rate_hundredths: None,
+            endurance_anchor_ts: None,
+            endurance_anchor_pct: None,
+            endurance_active_secs: None,
         }
     }
 }
@@ -58,6 +64,9 @@ pub struct AppConfig {
     pub pause_on_display_off: bool,
     pub notifications_enabled: bool,
     pub auto_check_updates: bool,
+    pub update_check_interval_hours: u32,
+    pub last_update_check_unix: u64,
+    pub skipped_update_version: Option<String>,
     pub autostart: bool,
     pub widget_enabled: bool,
     pub widget_style: WidgetStyle,
@@ -85,6 +94,9 @@ impl Default for AppConfig {
             pause_on_display_off: true,
             notifications_enabled: true,
             auto_check_updates: true,
+            update_check_interval_hours: 24,
+            last_update_check_unix: 0,
+            skipped_update_version: None,
             autostart: false,
             widget_enabled: false,
             widget_style: WidgetStyle::Inline,
@@ -250,7 +262,23 @@ impl AppConfig {
         out.push_str(&format!("smart_dnd={}\r\n", self.smart_dnd));
         out.push_str(&format!("pause_on_display_off={}\r\n", self.pause_on_display_off));
         out.push_str(&format!("notifications={}\r\n", self.notifications_enabled));
-        out.push_str(&format!("auto_check_updates={}\r\n", self.auto_check_updates));
+        out.push_str(&format!(
+            "auto_check_updates={}\r\n",
+            self.update_check_interval_hours > 0
+        ));
+        out.push_str(&format!(
+            "update_check_interval_hours={}\r\n",
+            self.update_check_interval_hours
+        ));
+        if self.last_update_check_unix > 0 {
+            out.push_str(&format!(
+                "last_update_check_unix={}\r\n",
+                self.last_update_check_unix
+            ));
+        }
+        if let Some(ref ver) = self.skipped_update_version {
+            out.push_str(&format!("skipped_update_version={ver}\r\n"));
+        }
         out.push_str(&format!("autostart={}\r\n", self.autostart));
         out.push_str(&format!("widget_enabled={}\r\n", self.widget_enabled));
         out.push_str(&format!("widget_style={}\r\n", widget_style_to_str(self.widget_style)));
@@ -286,9 +314,24 @@ impl AppConfig {
                     out.push_str("hidden=true\r\n");
                 }
                 if let Some(rate) = p.drain_rate_hundredths
-                    && (15..=5000).contains(&rate)
+                    && (5..=4000).contains(&rate)
                 {
                     out.push_str(&format!("drain_rate={rate}\r\n"));
+                }
+                if let Some(ts) = p.endurance_anchor_ts
+                    && ts > 0
+                {
+                    out.push_str(&format!("endurance_anchor_ts={ts}\r\n"));
+                }
+                if let Some(pct) = p.endurance_anchor_pct
+                    && pct <= 100
+                {
+                    out.push_str(&format!("endurance_anchor_pct={pct}\r\n"));
+                }
+                if let Some(act) = p.endurance_active_secs
+                    && act > 0
+                {
+                    out.push_str(&format!("endurance_active_secs={act}\r\n"));
                 }
             }
         }
@@ -298,6 +341,7 @@ impl AppConfig {
     pub fn from_ini(ini: &str) -> Self {
         let mut cfg = Self::default();
         let mut parsed_ver: u8 = 1;
+        let mut saw_update_interval = false;
         let mut cur_device: Option<String> = None;
 
         for raw in ini.lines() {
@@ -347,9 +391,30 @@ impl AppConfig {
                     "hidden" => entry.hidden = parse_bool(val, false),
                     "drain_rate" => {
                         if let Ok(r) = val.parse::<u32>()
-                            && (15..=5000).contains(&r)
+                            && (5..=4000).contains(&r)
                         {
                             entry.drain_rate_hundredths = Some(r);
+                        }
+                    }
+                    "endurance_anchor_ts" => {
+                        if let Ok(ts) = val.parse::<u64>()
+                            && ts > 0
+                        {
+                            entry.endurance_anchor_ts = Some(ts);
+                        }
+                    }
+                    "endurance_anchor_pct" => {
+                        if let Ok(p) = val.parse::<u8>()
+                            && p <= 100
+                        {
+                            entry.endurance_anchor_pct = Some(p);
+                        }
+                    }
+                    "endurance_active_secs" => {
+                        if let Ok(a) = val.parse::<u64>()
+                            && a > 0
+                        {
+                            entry.endurance_active_secs = Some(a);
                         }
                     }
                     _ => {}
@@ -408,7 +473,31 @@ impl AppConfig {
                     "smart_dnd" => cfg.smart_dnd = parse_bool(val, true),
                     "pause_on_display_off" => cfg.pause_on_display_off = parse_bool(val, true),
                     "notifications" => cfg.notifications_enabled = parse_bool(val, true),
-                    "auto_check_updates" => cfg.auto_check_updates = parse_bool(val, true),
+                    "auto_check_updates" => {
+                        cfg.auto_check_updates = parse_bool(val, true);
+                        if !saw_update_interval {
+                            cfg.update_check_interval_hours = if cfg.auto_check_updates { 24 } else { 0 };
+                        }
+                    }
+                    "update_check_interval_hours" => {
+                        if let Ok(h) = val.parse::<u32>() {
+                            cfg.update_check_interval_hours = match h {
+                                0 => 0,
+                                1..=72 => 24,
+                                _ => 168,
+                            };
+                            cfg.auto_check_updates = cfg.update_check_interval_hours > 0;
+                            saw_update_interval = true;
+                        }
+                    }
+                    "last_update_check_unix" => {
+                        if let Ok(ts) = val.parse::<u64>() {
+                            cfg.last_update_check_unix = ts;
+                        }
+                    }
+                    "skipped_update_version" if !val.is_empty() => {
+                        cfg.skipped_update_version = Some(val.to_string());
+                    }
                     "autostart" => cfg.autostart = parse_bool(val, false),
                     "widget_enabled" => cfg.widget_enabled = parse_bool(val, false),
                     "widget_style" => cfg.widget_style = str_to_widget_style(val),
@@ -570,6 +659,9 @@ mod tests {
             pause_on_display_off: false,
             notifications_enabled: true,
             auto_check_updates: false,
+            update_check_interval_hours: 0,
+            last_update_check_unix: 1_700_000_000,
+            skipped_update_version: Some("0.2.7".to_string()),
             autostart: false,
             widget_enabled: true,
             widget_style: WidgetStyle::Compact,
@@ -591,6 +683,9 @@ mod tests {
                 custom_kind: Some(DeviceKind::Gamepad),
                 hidden: true,
                 drain_rate_hundredths: Some(250),
+                endurance_anchor_ts: Some(1_700_000_123),
+                endurance_anchor_pct: Some(88),
+                endurance_active_secs: Some(1800),
             },
         );
 
@@ -608,6 +703,9 @@ mod tests {
         assert!(!parsed.animations_enabled);
         assert!(!parsed.pause_on_display_off);
         assert!(!parsed.auto_check_updates);
+        assert_eq!(parsed.update_check_interval_hours, 0);
+        assert_eq!(parsed.last_update_check_unix, 1_700_000_000);
+        assert_eq!(parsed.skipped_update_version.as_deref(), Some("0.2.7"));
         assert!(parsed.widget_enabled);
         assert_eq!(parsed.widget_style, WidgetStyle::Compact);
         assert_eq!(parsed.widget_x, 120);

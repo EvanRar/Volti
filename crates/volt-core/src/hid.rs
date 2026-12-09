@@ -255,7 +255,8 @@ unsafe fn probe_single_interface(path_wide: Vec<u16>) -> Option<HidInterfaceInfo
         || lower.contains("bthledevice")
         || lower.contains("vid&0002")
         || lower.contains("vid&0001")
-        || lower.contains("{00001812");
+        || lower.contains("{00001812")
+        || lower.contains("{00001124");
 
     let mut vid = parse_hex4_after_ci(&lower, "vid_")
         .or_else(|| parse_hex4_after_ci(&lower, "vid&0002"))

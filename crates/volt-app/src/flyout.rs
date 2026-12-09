@@ -17,7 +17,6 @@ use volt_ui::D2dCanvas;
 use volt_ui::ThemeTokens;
 use volt_ui::controls::{
     draw_button, draw_device_row, draw_icon_button, draw_segmented_control, draw_toggle_switch,
-    draw_toggle_switch_animated,
 };
 use volt_ui::dwm::apply_window_chrome;
 use volt_ui::icons::{GlyphKind, draw_device_icon_outline, draw_glyph, draw_volti_brand_mark};
@@ -70,6 +69,7 @@ pub const FEVT_CONFIG_CHANGED: usize = 2;
 pub const FEVT_EXPORT_PROBE: usize = 3;
 pub const FEVT_CHECK_UPDATES: usize = 4;
 pub const FEVT_APPLY_UPDATE: usize = 5;
+pub const FEVT_SKIP_UPDATE: usize = 6;
 
 const FLYOUT_W_DIP: f32 = 376.0;
 
@@ -94,6 +94,7 @@ const ID_DEV_ICON_BASE: u32 = 230;
 const ID_DEV_ICON_RESET: u32 = 240;
 const ID_DEV_HIDE: u32 = 241;
 
+const ID_SET_TAB_BASE: u32 = 300;
 const ID_SET_TRAY_BASE: u32 = 310;
 const ID_SET_THEME_BASE: u32 = 320;
 const ID_SET_BACKDROP_BASE: u32 = 330;
@@ -107,11 +108,40 @@ const ID_SET_AUTOSTART_TOGGLE: u32 = 346;
 const ID_SET_EXPORT_PROBE: u32 = 347;
 const ID_SET_BAR_TOGGLE: u32 = 348;
 const ID_SET_MULTI_TRAY_TOGGLE: u32 = 350;
-const ID_SET_AUTO_UPDATE_TOGGLE: u32 = 351;
 const ID_SET_TRAY_SCALE_BASE: u32 = 360;
 const ID_SET_UNHIDE_ALL: u32 = 370;
 const ID_SET_CHECK_UPDATE: u32 = 371;
 const ID_SET_BAR_STYLE_BASE: u32 = 380;
+const ID_SET_UPDATE_SCHED_BASE: u32 = 390;
+
+const ID_UPD_BANNER_APPLY: u32 = 400;
+const ID_UPD_BANNER_LATER: u32 = 401;
+const ID_UPD_BANNER_SKIP: u32 = 402;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    Appearance,
+    Widgets,
+    General,
+}
+
+impl SettingsTab {
+    fn index(self) -> usize {
+        match self {
+            Self::Appearance => 0,
+            Self::Widgets => 1,
+            Self::General => 2,
+        }
+    }
+
+    fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => Self::Widgets,
+            2 => Self::General,
+            _ => Self::Appearance,
+        }
+    }
+}
 
 const DEVICE_KIND_ORDER: &[DeviceKind] = &[
     DeviceKind::Mouse,
@@ -155,10 +185,12 @@ struct FlyoutState {
     visible: bool,
     pinned: bool,
     view: FlyoutView,
+    settings_tab: SettingsTab,
     suppress_auto_hide_once: bool,
     last_hidden_at: Option<Instant>,
     probe_feedback: Option<String>,
     available_update: Option<UpdateInfo>,
+    update_banner_dismissed: bool,
     update_checking: bool,
     dpi: f32,
     width_px: i32,
@@ -190,10 +222,12 @@ impl FlyoutWindow {
             visible: false,
             pinned: false,
             view: FlyoutView::Overview,
+            settings_tab: SettingsTab::Appearance,
             suppress_auto_hide_once: false,
             last_hidden_at: None,
             probe_feedback: None,
             available_update: None,
+            update_banner_dismissed: false,
             update_checking: false,
             dpi,
             width_px: dip_to_px(FLYOUT_W_DIP, dpi),
@@ -336,12 +370,30 @@ impl FlyoutWindow {
         checking: bool,
     ) {
         self.state.update_checking = checking;
-        if available.is_some() {
-            self.state.available_update = available;
+        if let Some(info) = available {
+            let changed_ver = self
+                .state
+                .available_update
+                .as_ref()
+                .is_none_or(|cur| cur.version != info.version);
+            if changed_ver {
+                self.state.update_banner_dismissed = false;
+            }
+            self.state.available_update = Some(info);
         }
         if msg.is_some() {
             self.state.probe_feedback = msg;
         }
+        if self.state.visible {
+            self.state.reposition_and_resize(self.hwnd);
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+            }
+        }
+    }
+
+    pub fn set_update_banner_dismissed(&mut self, dismissed: bool) {
+        self.state.update_banner_dismissed = dismissed;
         if self.state.visible {
             self.state.reposition_and_resize(self.hwnd);
             unsafe {
@@ -623,18 +675,34 @@ impl FlyoutState {
         }
     }
 
+    fn visible_update_banner(&self) -> Option<&UpdateInfo> {
+        if self.update_banner_dismissed {
+            return None;
+        }
+        let info = self.available_update.as_ref()?;
+        if self.cfg.skipped_update_version.as_deref() == Some(info.version.as_str()) {
+            return None;
+        }
+        Some(info)
+    }
+
     fn desired_dip_height(&self) -> f32 {
         match self.view {
             FlyoutView::Settings => {
-                let has_hidden = self.cfg.devices.values().any(|p| p.hidden);
-                let mut h = 614.0;
-                if has_hidden {
-                    h += 28.0;
-                }
-                if self.probe_feedback.is_some() {
-                    h += 20.0;
-                }
-                h
+                // Header (48) + Segmented Tab Bar (28) + Gap (12) = 88.0 top offset
+                let body_h = match self.settings_tab {
+                    // Card1 (166) + Gap (12) + Card2 (166)
+                    SettingsTab::Appearance => 166.0 + 12.0 + 166.0,
+                    // Card1 (144) + Gap (12) + Card2 (124)
+                    SettingsTab::Widgets => 144.0 + 12.0 + 124.0,
+                    SettingsTab::General => {
+                        let has_hidden = self.cfg.devices.values().any(|p| p.hidden);
+                        let card2_h = if has_hidden { 204.0 } else { 166.0 };
+                        let fb_h = if self.probe_feedback.is_some() { 24.0 } else { 0.0 };
+                        194.0 + 12.0 + card2_h + fb_h
+                    }
+                };
+                88.0 + body_h + 16.0
             }
             FlyoutView::DeviceDetail(_) => {
                 if self.editing_name {
@@ -645,6 +713,11 @@ impl FlyoutState {
             }
             FlyoutView::Overview => {
                 let header_h = 50.0;
+                let upd_h = match self.visible_update_banner() {
+                    Some(info) if info.release_notes.is_some() => 90.0,
+                    Some(_) => 74.0,
+                    None => 0.0,
+                };
                 let dnd_h = if self.dnd_state != DndState::Inactive { 28.0 } else { 0.0 };
                 let shown = self.devices.len().min(6);
                 let row_h = if self.cfg.flyout_mode == FlyoutMode::Compact {
@@ -658,7 +731,7 @@ impl FlyoutState {
                 } else {
                     (shown as f32) * (row_h + row_gap)
                 };
-                (header_h + dnd_h + list_h + 12.0).clamp(140.0, 620.0)
+                (header_h + upd_h + dnd_h + list_h + 12.0).clamp(140.0, 680.0)
             }
         }
     }
@@ -718,6 +791,7 @@ impl FlyoutState {
         } else {
             None
         };
+        let visible_banner = self.visible_update_banner().cloned();
         let Some(canvas) = self.canvas.as_mut() else {
             return 0;
         };
@@ -732,6 +806,7 @@ impl FlyoutState {
         let probe_feedback = self.probe_feedback.as_deref();
         let available_update = self.available_update.as_ref();
         let update_checking = self.update_checking;
+        let settings_tab = self.settings_tab;
         let interaction = &mut self.interaction;
 
         let _ = canvas.render_frame(
@@ -803,9 +878,10 @@ impl FlyoutState {
                             &theme,
                             self.dpi,
                             ix,
-                            50.0,
+                            48.0,
                             iw,
                             cfg,
+                            settings_tab,
                             probe_feedback,
                             available_update,
                             update_checking,
@@ -921,6 +997,14 @@ impl FlyoutState {
                                 interaction.state_for(id, true, false),
                                 *active,
                             );
+                            if *raw_id == ID_BTN_SETTINGS && available_update.is_some() {
+                                c.fill_ellipse(
+                                    PointF::new(br.right() - 5.5, br.y + 5.5),
+                                    3.0,
+                                    3.0,
+                                    theme.accent,
+                                );
+                            }
                         }
 
                         draw_flyout_devices_body(
@@ -934,6 +1018,7 @@ impl FlyoutState {
                             cfg,
                             devices,
                             dnd_state,
+                            visible_banner.as_ref(),
                         );
                     }
                 }
@@ -1084,8 +1169,50 @@ impl FlyoutState {
             }
         }
 
-        // Settings page controls
-        if (ID_SET_TRAY_BASE..ID_SET_TRAY_BASE + 4).contains(&id) {
+        // Settings tabs & page controls
+        if (ID_SET_TAB_BASE..ID_SET_TAB_BASE + 3).contains(&id) {
+            let next_tab = SettingsTab::from_index((id - ID_SET_TAB_BASE) as usize);
+            if self.settings_tab != next_tab {
+                self.settings_tab = next_tab;
+                self.reposition_and_resize(hwnd);
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+            }
+        } else if id == ID_UPD_BANNER_APPLY {
+            self.suppress_auto_hide_once = true;
+            self.update_banner_dismissed = true;
+            self.reposition_and_resize(hwnd);
+            unsafe {
+                let _ = PostMessageW(
+                    Some(self.host_hwnd),
+                    WM_VOLT_FLYOUT_EVENT,
+                    WPARAM(FEVT_APPLY_UPDATE),
+                    LPARAM(0),
+                );
+            }
+        } else if id == ID_UPD_BANNER_LATER {
+            self.update_banner_dismissed = true;
+            self.reposition_and_resize(hwnd);
+            unsafe {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+        } else if id == ID_UPD_BANNER_SKIP {
+            self.update_banner_dismissed = true;
+            if let Some(ref info) = self.available_update {
+                self.cfg.skipped_update_version = Some(info.version.clone());
+            }
+            self.reposition_and_resize(hwnd);
+            unsafe {
+                let _ = PostMessageW(
+                    Some(self.host_hwnd),
+                    WM_VOLT_FLYOUT_EVENT,
+                    WPARAM(FEVT_SKIP_UPDATE),
+                    LPARAM(0),
+                );
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+        } else if (ID_SET_TRAY_BASE..ID_SET_TRAY_BASE + 4).contains(&id) {
             if let Some(&style) = TrayIconStyle::ALL.get((id - ID_SET_TRAY_BASE) as usize) {
                 self.cfg.tray_style = style;
                 self.notify_config_changed(hwnd);
@@ -1133,8 +1260,14 @@ impl FlyoutState {
         } else if id == ID_SET_MULTI_TRAY_TOGGLE {
             self.cfg.multi_tray_icons = !self.cfg.multi_tray_icons;
             self.notify_config_changed(hwnd);
-        } else if id == ID_SET_AUTO_UPDATE_TOGGLE {
-            self.cfg.auto_check_updates = !self.cfg.auto_check_updates;
+        } else if (ID_SET_UPDATE_SCHED_BASE..ID_SET_UPDATE_SCHED_BASE + 3).contains(&id) {
+            let hours = match id - ID_SET_UPDATE_SCHED_BASE {
+                0 => 0,
+                1 => 24,
+                _ => 168,
+            };
+            self.cfg.update_check_interval_hours = hours;
+            self.cfg.auto_check_updates = hours > 0;
             self.notify_config_changed(hwnd);
         } else if id == ID_SET_CHECK_UPDATE {
             self.suppress_auto_hide_once = true;
@@ -1195,8 +1328,101 @@ fn draw_flyout_devices_body(
     cfg: &AppConfig,
     devices: &[DeviceSnapshot],
     dnd_state: DndState,
+    update_banner: Option<&UpdateInfo>,
 ) {
     let zh = cfg.locale == Locale::ZhCn;
+
+    if let Some(info) = update_banner {
+        let has_notes = info.release_notes.is_some();
+        let card_h = if has_notes { 80.0 } else { 64.0 };
+        let upd_r = RectF::new(ix, ry, iw, card_h);
+        let fill = theme.accent.with_alpha(if theme.is_dark { 0.14 } else { 0.08 });
+        let border = theme.accent.with_alpha(0.36);
+        c.fill_rounded_rect(upd_r, 10.0, fill);
+        c.stroke_rounded_rect(upd_r, 10.0, 1.0, dpi, border);
+
+        let sx = ix + 12.0;
+        let sw = iw - 24.0;
+        c.fill_ellipse(PointF::new(sx + 4.0, ry + 17.0), 3.5, 3.5, theme.accent);
+        let title = if zh {
+            format!("发现新版本 v{}", info.version)
+        } else {
+            format!("Update available: v{}", info.version)
+        };
+        c.draw_text(
+            &title,
+            RectF::new(sx + 13.0, ry + 7.0, sw - 16.0, 20.0),
+            TextStyle::SettingLabel,
+            theme.text_primary,
+            HAlign::Left,
+            VAlign::Center,
+            false,
+            true,
+        );
+
+        let mut btn_y = ry + 32.0;
+        if let Some(ref notes) = info.release_notes {
+            c.draw_text(
+                notes,
+                RectF::new(sx, ry + 27.0, sw, 16.0),
+                TextStyle::Caption,
+                theme.text_secondary,
+                HAlign::Left,
+                VAlign::Center,
+                false,
+                true,
+            );
+            btn_y = ry + 48.0;
+        }
+
+        let apply_w = 88.0;
+        let later_w = 64.0;
+        let skip_w = 72.0;
+        let gap = 8.0;
+        let apply_r = RectF::new(sx, btn_y, apply_w, 24.0);
+        interaction.push(HitId(ID_UPD_BANNER_APPLY), NodeKind::Button, apply_r, true, true);
+        let apply_st = interaction.state_for(HitId(ID_UPD_BANNER_APPLY), true, true);
+        let apply_bg = match apply_st {
+            ControlState::Hover => theme.accent.lighten(0.08),
+            ControlState::Pressed => theme.accent.darken(0.08),
+            _ => theme.accent,
+        };
+        c.fill_rounded_rect(apply_r, 5.0, apply_bg);
+        c.draw_text(
+            if zh { "立即更新" } else { "Update Now" },
+            apply_r,
+            TextStyle::Caption,
+            theme.on_accent_color(),
+            HAlign::Center,
+            VAlign::Center,
+            false,
+            false,
+        );
+
+        let later_r = RectF::new(sx + apply_w + gap, btn_y, later_w, 24.0);
+        interaction.push(HitId(ID_UPD_BANNER_LATER), NodeKind::Button, later_r, true, true);
+        draw_button(
+            c,
+            theme,
+            dpi,
+            later_r,
+            if zh { "稍后" } else { "Later" },
+            interaction.state_for(HitId(ID_UPD_BANNER_LATER), true, false),
+        );
+
+        let skip_r = RectF::new(sx + apply_w + gap + later_w + gap, btn_y, skip_w, 24.0);
+        interaction.push(HitId(ID_UPD_BANNER_SKIP), NodeKind::Button, skip_r, true, true);
+        draw_button(
+            c,
+            theme,
+            dpi,
+            skip_r,
+            if zh { "跳过此版" } else { "Skip" },
+            interaction.state_for(HitId(ID_UPD_BANNER_SKIP), true, false),
+        );
+
+        ry += card_h + 10.0;
+    }
 
     if dnd_state != DndState::Inactive {
         let dnd_r = RectF::new(ix, ry - 4.0, iw, 24.0);
@@ -1486,7 +1712,10 @@ fn draw_device_detail_body(
         false,
         true,
     );
-    let end_col = if dev.power_state == volt_model::PowerState::Charging {
+    let end_col = if matches!(
+        dev.power_state,
+        volt_model::PowerState::Charging | volt_model::PowerState::Full
+    ) {
         theme.battery_accent_color(dev)
     } else if matches!(
         dev.endurance,
@@ -1730,18 +1959,76 @@ fn draw_settings_body(
     mut y: f32,
     iw: f32,
     cfg: &AppConfig,
+    active_tab: SettingsTab,
     probe_feedback: Option<&str>,
     available_update: Option<&UpdateInfo>,
     update_checking: bool,
 ) {
     let zh = cfg.locale == Locale::ZhCn;
-    let pad = 10.0;
+    let pad = 14.0;
     let sx = ix + pad;
     let sw = iw - pad * 2.0;
+
+    // Segmented Tab Bar: Appearance | Widgets | General
+    let tab_r = RectF::new(ix, y, iw, 28.0);
+    let tab_labels = if zh {
+        ["外观", "组件", "常规"]
+    } else {
+        ["Appearance", "Widgets", "General"]
+    };
+    draw_segmented_control(
+        c,
+        interaction,
+        theme,
+        dpi,
+        tab_r,
+        &tab_labels,
+        active_tab.index(),
+        ID_SET_TAB_BASE,
+        true,
+        true,
+    );
+    if available_update.is_some() && active_tab != SettingsTab::General {
+        let general_seg_right = tab_r.x + (iw - 4.0) + 2.0;
+        c.fill_ellipse(
+            PointF::new(general_seg_right - 14.0, tab_r.y + 7.0),
+            2.8,
+            2.8,
+            theme.accent,
+        );
+    }
+    y += 28.0 + 12.0;
+
+    let draw_card_frame = |c: &D2dCanvas, cy: f32, ch: f32, title: &str| {
+        let card = RectF::new(ix, cy, iw, ch);
+        c.fill_rounded_rect(card, 10.0, theme.card_bg);
+        c.stroke_rounded_rect(card, 10.0, 1.0, dpi, theme.stroke_subtle);
+        c.draw_text(
+            title,
+            RectF::new(sx, cy + 8.0, sw, 16.0),
+            TextStyle::Caption,
+            theme.text_tertiary,
+            HAlign::Left,
+            VAlign::Center,
+            false,
+            true,
+        );
+    };
+
+    let draw_divider = |c: &D2dCanvas, dy: f32| {
+        c.draw_line_snapped(
+            PointF::new(sx, dy),
+            PointF::new(sx + sw, dy),
+            1.0,
+            dpi,
+            theme.divider,
+        );
+    };
 
     let draw_seg_row = |c: &D2dCanvas,
                         inter: &mut InteractionState,
                         ry: f32,
+                        row_h: f32,
                         label: &str,
                         opts: &[&str],
                         sel: usize,
@@ -1750,7 +2037,7 @@ fn draw_settings_body(
                         accent: bool| {
         c.draw_text(
             label,
-            RectF::new(sx, ry, (sw - seg_w - 6.0).max(60.0), 26.0),
+            RectF::new(sx, ry, (sw - seg_w - 8.0).max(60.0), row_h),
             TextStyle::SettingLabel,
             theme.text_primary,
             HAlign::Left,
@@ -1758,12 +2045,13 @@ fn draw_settings_body(
             false,
             true,
         );
+        let seg_h = 28.0;
         draw_segmented_control(
             c,
             inter,
             theme,
             dpi,
-            RectF::new(sx + sw - seg_w, ry, seg_w, 26.0),
+            RectF::new(sx + sw - seg_w, ry + (row_h - seg_h) * 0.5, seg_w, seg_h),
             opts,
             sel,
             base_id,
@@ -1775,20 +2063,45 @@ fn draw_settings_body(
     let draw_toggle_row = |c: &D2dCanvas,
                            inter: &mut InteractionState,
                            ry: f32,
+                           row_h: f32,
                            tid: u32,
                            label: &str,
+                           subtitle: Option<&str>,
                            checked: bool| {
-        c.draw_text(
-            label,
-            RectF::new(sx, ry, sw - 50.0, 24.0),
-            TextStyle::SettingLabel,
-            theme.text_primary,
-            HAlign::Left,
-            VAlign::Center,
-            false,
-            true,
-        );
-        let sw_r = RectF::new(sx + sw - 40.0, ry + 2.0, 40.0, 20.0);
+        if let Some(sub) = subtitle {
+            c.draw_text(
+                label,
+                RectF::new(sx, ry + 7.0, sw - 52.0, 18.0),
+                TextStyle::SettingLabel,
+                theme.text_primary,
+                HAlign::Left,
+                VAlign::Center,
+                false,
+                true,
+            );
+            c.draw_text(
+                sub,
+                RectF::new(sx, ry + 26.0, sw - 52.0, 15.0),
+                TextStyle::Caption,
+                theme.text_tertiary,
+                HAlign::Left,
+                VAlign::Center,
+                false,
+                true,
+            );
+        } else {
+            c.draw_text(
+                label,
+                RectF::new(sx, ry, sw - 52.0, row_h),
+                TextStyle::SettingLabel,
+                theme.text_primary,
+                HAlign::Left,
+                VAlign::Center,
+                false,
+                true,
+            );
+        }
+        let sw_r = RectF::new(sx + sw - 40.0, ry + (row_h - 20.0) * 0.5, 40.0, 20.0);
         inter.push(HitId(tid), NodeKind::Toggle, sw_r, true, true);
         draw_toggle_switch(
             c,
@@ -1800,303 +2113,434 @@ fn draw_settings_body(
         );
     };
 
-    // Card 1: Appearance & Theme (116 DIP)
-    let card1 = RectF::new(ix, y, iw, 116.0);
-    c.fill_rounded_rect(card1, 8.0, theme.card_bg);
-    c.stroke_rounded_rect(card1, 8.0, 1.0, dpi, theme.stroke_subtle);
-    c.draw_text(
-        if zh { "外观与主题" } else { "APPEARANCE" },
-        RectF::new(sx, y + 6.0, sw, 16.0),
-        TextStyle::Caption,
-        theme.text_tertiary,
-        HAlign::Left,
-        VAlign::Center,
-        false,
-        true,
-    );
-    draw_seg_row(
-        c,
-        interaction,
-        y + 26.0,
-        if zh { "界面主题" } else { "Theme" },
-        if zh { &["系统", "浅色", "深色"] } else { &["System", "Light", "Dark"] },
-        match cfg.theme_mode {
-            ThemeMode::Light => 1,
-            ThemeMode::Dark => 2,
-            _ => 0,
-        },
-        ID_SET_THEME_BASE,
-        204.0,
-        false,
-    );
-    draw_seg_row(
-        c,
-        interaction,
-        y + 56.0,
-        if zh { "窗口材质" } else { "Backdrop" },
-        &["Acrylic", "Mica", if zh { "纯色" } else { "Solid" }],
-        match cfg.backdrop {
-            BackdropMode::Acrylic => 0,
-            BackdropMode::Mica => 1,
-            BackdropMode::Solid | BackdropMode::AlphaGrid => 2,
-        },
-        ID_SET_BACKDROP_BASE,
-        204.0,
-        false,
-    );
-    draw_toggle_row(
-        c,
-        interaction,
-        y + 86.0,
-        ID_SET_ANIM_TOGGLE,
-        if zh { "界面微动画 (关闭更省电)" } else { "UI Micro-Animations" },
-        cfg.animations_enabled,
-    );
-    y += 116.0 + 8.0;
+    match active_tab {
+        SettingsTab::Appearance => {
+            // Card 1: 外观与材质 (166 DIP)
+            draw_card_frame(
+                c,
+                y,
+                166.0,
+                if zh { "外观与材质" } else { "APPEARANCE & BACKDROP" },
+            );
+            draw_seg_row(
+                c,
+                interaction,
+                y + 28.0,
+                42.0,
+                if zh { "界面主题" } else { "Theme" },
+                if zh { &["系统", "浅色", "深色"] } else { &["System", "Light", "Dark"] },
+                match cfg.theme_mode {
+                    ThemeMode::Light => 1,
+                    ThemeMode::Dark => 2,
+                    _ => 0,
+                },
+                ID_SET_THEME_BASE,
+                192.0,
+                false,
+            );
+            draw_divider(c, y + 70.0);
+            draw_seg_row(
+                c,
+                interaction,
+                y + 70.0,
+                42.0,
+                if zh { "窗口材质" } else { "Backdrop" },
+                &["Acrylic", "Mica", if zh { "纯色" } else { "Solid" }],
+                match cfg.backdrop {
+                    BackdropMode::Acrylic => 0,
+                    BackdropMode::Mica => 1,
+                    BackdropMode::Solid | BackdropMode::AlphaGrid => 2,
+                },
+                ID_SET_BACKDROP_BASE,
+                192.0,
+                false,
+            );
+            draw_divider(c, y + 112.0);
+            draw_toggle_row(
+                c,
+                interaction,
+                y + 112.0,
+                48.0,
+                ID_SET_ANIM_TOGGLE,
+                if zh { "界面微动画" } else { "UI Micro-Animations" },
+                Some(if zh {
+                    "关闭后可减少静态窗口重绘与功耗"
+                } else {
+                    "Disable for lower idle power consumption"
+                }),
+                cfg.animations_enabled,
+            );
+            y += 166.0 + 12.0;
 
-    // Card 2: Taskbar & Tray (200 DIP)
-    let card2 = RectF::new(ix, y, iw, 200.0);
-    c.fill_rounded_rect(card2, 8.0, theme.card_bg);
-    c.stroke_rounded_rect(card2, 8.0, 1.0, dpi, theme.stroke_subtle);
-    c.draw_text(
-        if zh { "任务栏与托盘" } else { "TASKBAR & TRAY" },
-        RectF::new(sx, y + 6.0, sw, 16.0),
-        TextStyle::Caption,
-        theme.text_tertiary,
-        HAlign::Left,
-        VAlign::Center,
-        false,
-        true,
-    );
-    draw_toggle_row(
-        c,
-        interaction,
-        y + 26.0,
-        ID_SET_BAR_TOGGLE,
-        if zh { "启用任务栏小组件" } else { "Show Taskbar Bar" },
-        cfg.taskbar_bar_enabled,
-    );
-    let bar_idx = TASKBAR_BAR_STYLES
-        .iter()
-        .position(|&s| s == cfg.taskbar_bar_style)
-        .unwrap_or(0);
-    draw_seg_row(
-        c,
-        interaction,
-        y + 53.0,
-        if zh { "组件样式" } else { "Bar Style" },
-        if zh {
-            &["内联", "填充", "环形", "阵列", "纯数字"]
-        } else {
-            &["Inline", "Fill", "Ring", "Array", "Num"]
-        },
-        bar_idx,
-        ID_SET_BAR_STYLE_BASE,
-        228.0,
-        true,
-    );
-    draw_seg_row(
-        c,
-        interaction,
-        y + 83.0,
-        if zh { "托盘图标" } else { "Tray Icon" },
-        if zh { &["默认", "环形", "剪影", "数字"] } else { &["Brand", "Ring", "Fill", "Num"] },
-        TrayIconStyle::ALL
-            .iter()
-            .position(|&s| s == cfg.tray_style)
-            .unwrap_or(0),
-        ID_SET_TRAY_BASE,
-        204.0,
-        true,
-    );
-    draw_seg_row(
-        c,
-        interaction,
-        y + 113.0,
-        if zh { "托盘大小" } else { "Tray Size" },
-        &["100%", "125%", "150%"],
-        match normalize_tray_scale(cfg.tray_icon_scale) {
-            100 => 0,
-            125 => 1,
-            _ => 2,
-        },
-        ID_SET_TRAY_SCALE_BASE,
-        204.0,
-        true,
-    );
-    draw_toggle_row(
-        c,
-        interaction,
-        y + 143.0,
-        ID_SET_MULTI_TRAY_TOGGLE,
-        if zh { "托盘多设备独立图标" } else { "Multi-Device Tray Icons" },
-        cfg.multi_tray_icons,
-    );
-    let wy = y + 170.0;
-    c.draw_text(
-        if zh { "桌面浮窗" } else { "Widget" },
-        RectF::new(sx, wy, 80.0, 24.0),
-        TextStyle::SettingLabel,
-        theme.text_primary,
-        HAlign::Left,
-        VAlign::Center,
-        false,
-        true,
-    );
-    let cyc_r = RectF::new(sx + sw - 190.0, wy, 140.0, 24.0);
-    interaction.push(HitId(ID_SET_WIDGET_STYLE_CYCLE), NodeKind::Button, cyc_r, true, true);
-    draw_button(
-        c,
-        theme,
-        dpi,
-        cyc_r,
-        cfg.widget_style.name(cfg.locale),
-        interaction.state_for(HitId(ID_SET_WIDGET_STYLE_CYCLE), true, false),
-    );
-    let sw_w = RectF::new(sx + sw - 40.0, wy + 2.0, 40.0, 20.0);
-    interaction.push(HitId(ID_SET_WIDGET_TOGGLE), NodeKind::Toggle, sw_w, true, true);
-    draw_toggle_switch_animated(
-        c,
-        theme,
-        dpi,
-        sw_w,
-        if cfg.widget_enabled { 1.0 } else { 0.0 },
-        interaction.state_for(HitId(ID_SET_WIDGET_TOGGLE), true, false),
-    );
-    y += 200.0 + 8.0;
-
-    // Card 3: Notifications & General (160 DIP)
-    let card3 = RectF::new(ix, y, iw, 160.0);
-    c.fill_rounded_rect(card3, 8.0, theme.card_bg);
-    c.stroke_rounded_rect(card3, 8.0, 1.0, dpi, theme.stroke_subtle);
-    c.draw_text(
-        if zh { "通知与常规" } else { "GENERAL" },
-        RectF::new(sx, y + 6.0, sw, 16.0),
-        TextStyle::Caption,
-        theme.text_tertiary,
-        HAlign::Left,
-        VAlign::Center,
-        false,
-        true,
-    );
-    let general_toggles = [
-        (
-            ID_SET_NOTIFY_TOGGLE,
-            if zh { "低电与满电通知" } else { "Battery Notifications" },
-            cfg.notifications_enabled,
-        ),
-        (
-            ID_SET_DND_TOGGLE,
-            if zh { "全屏智能免打扰" } else { "Smart Fullscreen DND" },
-            cfg.smart_dnd,
-        ),
-        (
-            ID_SET_PAUSE_OFF_TOGGLE,
-            if zh { "息屏暂停轮询" } else { "Pause Polling on Display Off" },
-            cfg.pause_on_display_off,
-        ),
-        (
-            ID_SET_AUTOSTART_TOGGLE,
-            if zh { "开机静默自启" } else { "Launch Silently at Startup" },
-            cfg.autostart,
-        ),
-        (
-            ID_SET_AUTO_UPDATE_TOGGLE,
-            if zh { "自动检查更新" } else { "Auto-Check Updates" },
-            cfg.auto_check_updates,
-        ),
-    ];
-    let mut ty = y + 26.0;
-    for (tid, label, checked) in general_toggles {
-        draw_toggle_row(c, interaction, ty, tid, label, checked);
-        ty += 26.0;
-    }
-    y += 160.0 + 8.0;
-
-    let hidden_count = cfg.devices.values().filter(|p| p.hidden).count();
-    if hidden_count > 0 {
-        let unhide_r = RectF::new(ix, y, iw, 24.0);
-        interaction.push(HitId(ID_SET_UNHIDE_ALL), NodeKind::Button, unhide_r, true, true);
-        let unhide_lbl = if zh {
-            format!("恢复已隐藏设备 ({hidden_count})")
-        } else {
-            format!("Restore Hidden Devices ({hidden_count})")
-        };
-        draw_button(
-            c,
-            theme,
-            dpi,
-            unhide_r,
-            &unhide_lbl,
-            interaction.state_for(HitId(ID_SET_UNHIDE_ALL), true, false),
-        );
-        y += 28.0;
-    }
-
-    let probe_r = RectF::new(ix, y, iw, 24.0);
-    interaction.push(HitId(ID_SET_EXPORT_PROBE), NodeKind::Button, probe_r, true, true);
-    draw_button(
-        c,
-        theme,
-        dpi,
-        probe_r,
-        if zh { "导出硬件诊断报告 (probe.txt)" } else { "Export Hardware Probe Report" },
-        interaction.state_for(HitId(ID_SET_EXPORT_PROBE), true, false),
-    );
-    y += 30.0;
-
-    let ver_label = format!("Volti v{CURRENT_VERSION}");
-    c.draw_text(
-        &ver_label,
-        RectF::new(ix, y, iw - 154.0, 24.0),
-        TextStyle::Caption,
-        theme.text_secondary,
-        HAlign::Left,
-        VAlign::Center,
-        false,
-        true,
-    );
-    let upd_btn_r = RectF::new(ix + iw - 148.0, y, 148.0, 24.0);
-    interaction.push(
-        HitId(ID_SET_CHECK_UPDATE),
-        NodeKind::Button,
-        upd_btn_r,
-        !update_checking,
-        !update_checking,
-    );
-    let upd_lbl = if update_checking {
-        if zh { "正在检查..." } else { "Checking..." }.to_string()
-    } else if let Some(info) = available_update {
-        if zh {
-            format!("立即升级 v{}", info.version)
-        } else {
-            format!("Update to v{}", info.version)
+            // Card 2: 托盘图标 (166 DIP)
+            draw_card_frame(
+                c,
+                y,
+                166.0,
+                if zh { "系统托盘图标" } else { "SYSTEM TRAY ICON" },
+            );
+            draw_seg_row(
+                c,
+                interaction,
+                y + 28.0,
+                42.0,
+                if zh { "图标样式" } else { "Tray Style" },
+                if zh {
+                    &["默认", "环形", "剪影", "数字"]
+                } else {
+                    &["Brand", "Ring", "Fill", "Num"]
+                },
+                TrayIconStyle::ALL
+                    .iter()
+                    .position(|&s| s == cfg.tray_style)
+                    .unwrap_or(0),
+                ID_SET_TRAY_BASE,
+                204.0,
+                true,
+            );
+            draw_divider(c, y + 70.0);
+            draw_seg_row(
+                c,
+                interaction,
+                y + 70.0,
+                42.0,
+                if zh { "图标缩放" } else { "Tray Size" },
+                &["100%", "125%", "150%"],
+                match normalize_tray_scale(cfg.tray_icon_scale) {
+                    100 => 0,
+                    125 => 1,
+                    _ => 2,
+                },
+                ID_SET_TRAY_SCALE_BASE,
+                192.0,
+                true,
+            );
+            draw_divider(c, y + 112.0);
+            draw_toggle_row(
+                c,
+                interaction,
+                y + 112.0,
+                48.0,
+                ID_SET_MULTI_TRAY_TOGGLE,
+                if zh { "多设备独立图标" } else { "Multi-Device Tray Icons" },
+                Some(if zh {
+                    "非默认标志样式下，在托盘分别显示各外设电量"
+                } else {
+                    "Show separate tray icons when using battery styles"
+                }),
+                cfg.multi_tray_icons,
+            );
         }
-    } else if zh {
-        "检查更新".to_string()
-    } else {
-        "Check for Updates".to_string()
-    };
-    draw_button(
-        c,
-        theme,
-        dpi,
-        upd_btn_r,
-        &upd_lbl,
-        interaction.state_for(HitId(ID_SET_CHECK_UPDATE), !update_checking, false),
-    );
+        SettingsTab::Widgets => {
+            // Card 1: 任务栏小组件 (144 DIP)
+            draw_card_frame(
+                c,
+                y,
+                144.0,
+                if zh { "任务栏小组件" } else { "TASKBAR BAR" },
+            );
+            draw_toggle_row(
+                c,
+                interaction,
+                y + 28.0,
+                48.0,
+                ID_SET_BAR_TOGGLE,
+                if zh { "启用任务栏小组件" } else { "Enable Taskbar Bar" },
+                Some(if zh {
+                    "在系统托盘左侧实时显示外设电量"
+                } else {
+                    "Show compact battery strip beside system tray"
+                }),
+                cfg.taskbar_bar_enabled,
+            );
+            draw_divider(c, y + 76.0);
+            c.draw_text(
+                if zh { "显示样式" } else { "Bar Style" },
+                RectF::new(sx, y + 81.0, sw, 18.0),
+                TextStyle::SettingLabel,
+                theme.text_primary,
+                HAlign::Left,
+                VAlign::Center,
+                false,
+                true,
+            );
+            let bar_idx = TASKBAR_BAR_STYLES
+                .iter()
+                .position(|&s| s == cfg.taskbar_bar_style)
+                .unwrap_or(0);
+            draw_segmented_control(
+                c,
+                interaction,
+                theme,
+                dpi,
+                RectF::new(sx, y + 104.0, sw, 28.0),
+                if zh {
+                    &["内联", "填充", "环形", "阵列", "纯数字"]
+                } else {
+                    &["Inline", "Fill", "Ring", "Array", "Numeric"]
+                },
+                bar_idx,
+                ID_SET_BAR_STYLE_BASE,
+                true,
+                true,
+            );
+            y += 144.0 + 12.0;
 
-    if let Some(msg) = probe_feedback {
-        c.draw_text(
-            msg,
-            RectF::new(ix, y + 26.0, iw, 18.0),
-            TextStyle::Caption,
-            theme.accent,
-            HAlign::Center,
-            VAlign::Center,
-            false,
-            true,
-        );
+            // Card 2: 桌面悬浮窗 (124 DIP)
+            draw_card_frame(
+                c,
+                y,
+                124.0,
+                if zh { "桌面悬浮窗" } else { "DESKTOP WIDGET" },
+            );
+            draw_toggle_row(
+                c,
+                interaction,
+                y + 28.0,
+                48.0,
+                ID_SET_WIDGET_TOGGLE,
+                if zh { "启用桌面悬浮窗" } else { "Enable Desktop Widget" },
+                Some(if zh {
+                    "在桌面展示可自由拖动的独立电量卡片"
+                } else {
+                    "Floating draggable battery card on desktop"
+                }),
+                cfg.widget_enabled,
+            );
+            draw_divider(c, y + 76.0);
+            c.draw_text(
+                if zh { "悬浮窗样式" } else { "Widget Style" },
+                RectF::new(sx, y + 76.0, sw - 160.0, 42.0),
+                TextStyle::SettingLabel,
+                theme.text_primary,
+                HAlign::Left,
+                VAlign::Center,
+                false,
+                true,
+            );
+            let cyc_r = RectF::new(sx + sw - 150.0, y + 83.0, 150.0, 28.0);
+            interaction.push(HitId(ID_SET_WIDGET_STYLE_CYCLE), NodeKind::Button, cyc_r, true, true);
+            draw_button(
+                c,
+                theme,
+                dpi,
+                cyc_r,
+                cfg.widget_style.name(cfg.locale),
+                interaction.state_for(HitId(ID_SET_WIDGET_STYLE_CYCLE), true, false),
+            );
+        }
+        SettingsTab::General => {
+            // Card 1: 通知与节能 (194 DIP)
+            draw_card_frame(
+                c,
+                y,
+                194.0,
+                if zh { "通知与节能" } else { "NOTIFICATIONS & POWER" },
+            );
+            draw_toggle_row(
+                c,
+                interaction,
+                y + 28.0,
+                38.0,
+                ID_SET_NOTIFY_TOGGLE,
+                if zh { "低电与满电通知" } else { "Battery Notifications" },
+                None,
+                cfg.notifications_enabled,
+            );
+            draw_divider(c, y + 66.0);
+            draw_toggle_row(
+                c,
+                interaction,
+                y + 66.0,
+                46.0,
+                ID_SET_DND_TOGGLE,
+                if zh { "全屏智能免打扰" } else { "Smart Fullscreen DND" },
+                Some(if zh {
+                    "全屏游戏或演示时推迟普通提醒"
+                } else {
+                    "Defer non-urgent alerts during fullscreen"
+                }),
+                cfg.smart_dnd,
+            );
+            draw_divider(c, y + 112.0);
+            draw_toggle_row(
+                c,
+                interaction,
+                y + 112.0,
+                38.0,
+                ID_SET_PAUSE_OFF_TOGGLE,
+                if zh { "息屏暂停轮询" } else { "Pause Polling on Display Off" },
+                None,
+                cfg.pause_on_display_off,
+            );
+            draw_divider(c, y + 150.0);
+            draw_toggle_row(
+                c,
+                interaction,
+                y + 150.0,
+                38.0,
+                ID_SET_AUTOSTART_TOGGLE,
+                if zh { "开机静默自启" } else { "Launch Silently at Startup" },
+                None,
+                cfg.autostart,
+            );
+            y += 194.0 + 12.0;
+
+            // Card 2: 更新与诊断 (166 DIP or 204 DIP if hidden devices exist)
+            let hidden_count = cfg.devices.values().filter(|p| p.hidden).count();
+            let card2_h = if hidden_count > 0 { 204.0 } else { 166.0 };
+            draw_card_frame(
+                c,
+                y,
+                card2_h,
+                if zh { "更新与诊断" } else { "UPDATES & DIAGNOSTICS" },
+            );
+            let sched_sel = match cfg.update_check_interval_hours {
+                0 => 0,
+                1..=72 => 1,
+                _ => 2,
+            };
+            draw_seg_row(
+                c,
+                interaction,
+                y + 28.0,
+                42.0,
+                if zh { "自动检查更新" } else { "Auto-Check Updates" },
+                if zh { &["关闭", "每天", "每周"] } else { &["Off", "Daily", "Weekly"] },
+                sched_sel,
+                ID_SET_UPDATE_SCHED_BASE,
+                176.0,
+                true,
+            );
+            draw_divider(c, y + 70.0);
+
+            let ver_title = format!("Volti v{CURRENT_VERSION}");
+            let ver_sub = if let Some(info) = available_update {
+                if zh {
+                    format!("新版本 v{} 可用，确认后自动校验升级", info.version)
+                } else {
+                    format!("v{} ready to verify & install", info.version)
+                }
+            } else if update_checking {
+                if zh { "正在检查发行版..." } else { "Checking releases..." }.to_string()
+            } else if zh {
+                "双源发布 · SHA-256 校验更新".to_string()
+            } else {
+                "SHA-256 verified self-updater".to_string()
+            };
+            c.draw_text(
+                &ver_title,
+                RectF::new(sx, y + 77.0, sw - 140.0, 18.0),
+                TextStyle::SettingLabel,
+                theme.text_primary,
+                HAlign::Left,
+                VAlign::Center,
+                false,
+                true,
+            );
+            c.draw_text(
+                &ver_sub,
+                RectF::new(sx, y + 96.0, sw - 140.0, 15.0),
+                TextStyle::Caption,
+                if available_update.is_some() {
+                    theme.accent
+                } else {
+                    theme.text_tertiary
+                },
+                HAlign::Left,
+                VAlign::Center,
+                false,
+                true,
+            );
+
+            let upd_btn_r = RectF::new(sx + sw - 132.0, y + 80.0, 132.0, 28.0);
+            interaction.push(
+                HitId(ID_SET_CHECK_UPDATE),
+                NodeKind::Button,
+                upd_btn_r,
+                !update_checking,
+                !update_checking,
+            );
+            let upd_lbl = if update_checking {
+                if zh { "正在检查..." } else { "Checking..." }.to_string()
+            } else if let Some(info) = available_update {
+                if zh {
+                    format!("立即升级 v{}", info.version)
+                } else {
+                    format!("Update v{}", info.version)
+                }
+            } else if zh {
+                "检查更新".to_string()
+            } else {
+                "Check Updates".to_string()
+            };
+            let upd_st = interaction.state_for(HitId(ID_SET_CHECK_UPDATE), !update_checking, false);
+            if available_update.is_some() && !update_checking {
+                let ubg = match upd_st {
+                    ControlState::Hover => theme.accent.lighten(0.08),
+                    ControlState::Pressed => theme.accent.darken(0.08),
+                    _ => theme.accent,
+                };
+                c.fill_rounded_rect(upd_btn_r, 5.0, ubg);
+                c.draw_text(
+                    &upd_lbl,
+                    upd_btn_r.inset(4.0),
+                    TextStyle::Caption,
+                    theme.on_accent_color(),
+                    HAlign::Center,
+                    VAlign::Center,
+                    true,
+                    true,
+                );
+            } else {
+                draw_button(c, theme, dpi, upd_btn_r, &upd_lbl, upd_st);
+            }
+
+            draw_divider(c, y + 118.0);
+            let probe_r = RectF::new(sx, y + 128.0, sw, 28.0);
+            interaction.push(HitId(ID_SET_EXPORT_PROBE), NodeKind::Button, probe_r, true, true);
+            draw_button(
+                c,
+                theme,
+                dpi,
+                probe_r,
+                if zh { "导出硬件诊断报告 (probe.txt)" } else { "Export Hardware Probe Report" },
+                interaction.state_for(HitId(ID_SET_EXPORT_PROBE), true, false),
+            );
+
+            if hidden_count > 0 {
+                draw_divider(c, y + 162.0);
+                let unhide_r = RectF::new(sx, y + 168.0, sw, 28.0);
+                interaction.push(HitId(ID_SET_UNHIDE_ALL), NodeKind::Button, unhide_r, true, true);
+                let unhide_lbl = if zh {
+                    format!("恢复已隐藏设备 ({hidden_count})")
+                } else {
+                    format!("Restore Hidden Devices ({hidden_count})")
+                };
+                draw_button(
+                    c,
+                    theme,
+                    dpi,
+                    unhide_r,
+                    &unhide_lbl,
+                    interaction.state_for(HitId(ID_SET_UNHIDE_ALL), true, false),
+                );
+            }
+
+            y += card2_h;
+            if let Some(msg) = probe_feedback {
+                c.draw_text(
+                    msg,
+                    RectF::new(ix, y + 6.0, iw, 18.0),
+                    TextStyle::Caption,
+                    theme.accent,
+                    HAlign::Center,
+                    VAlign::Center,
+                    false,
+                    true,
+                );
+            }
+        }
     }
 }
 
