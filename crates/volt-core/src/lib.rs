@@ -31,5 +31,6 @@ pub use passive_hid::{PassiveBatteryUpdate, PassiveHidWatcher, PassiveProto, Pas
 pub use scheduler::AdaptiveScheduler;
 pub use updater::{
     CURRENT_VERSION, GITEE_REPO, GITHUB_REPO, UpdateCheckResult, UpdateInfo, check_for_updates,
-    cleanup_old_executable, download_and_install_update, unix_now_secs,
+    cleanup_old_executable, decode_update_check_result, download_and_install_update,
+    encode_update_check_result, spawn_exe_with_args, unix_now_secs,
 };

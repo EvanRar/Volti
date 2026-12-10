@@ -3,15 +3,15 @@
   <h1>Volti · 伏微</h1>
   <p>
     <strong>Windows 11 原生轻量无线外设电量监控工具</strong><br />
-    纯 Rust + Direct2D 打造 · 覆盖鼠标 / 键盘 / 耳机 / 手柄 / 音箱 · 支持 2.4GHz / 蓝牙 / 星闪 / Xbox 等协议 · 回收内存仅 <b>0.26 MB</b>（任务栏常驻 <b>1.02 MB</b>）、<b>0.01%</b> 空闲 CPU、<b>696.5 KB</b> 单文件即用
+    纯 Rust + Direct2D 打造 · 覆盖鼠标 / 键盘 / 耳机 / 手柄 / 音箱 · 支持 2.4GHz / 蓝牙 / 星闪 / Xbox 等协议 · 回收私有工作集仅 <b>0.25 MB</b>（常驻总工作集 <b>0.37 MB</b> / 私有提交 ~<b>5.0 MB</b>）、<b>0%–0.3%</b> 空闲 CPU、<b>654.5 KB</b> 单文件即用
   </p>
   <p>
-    <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.7" src="https://img.shields.io/badge/release-v0.2.7-8CA3BE?style=flat-square" /></a>
+    <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.8" src="https://img.shields.io/badge/release-v0.2.8-8CA3BE?style=flat-square" /></a>
     <a href="LICENSE"><img alt="License GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0-007EC6?style=flat-square" /></a>
     <img alt="Platform Windows 10/11 x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-007EC6?style=flat-square" />
-    <img alt="Binary 696.5 KB" src="https://img.shields.io/badge/size-696.5%20KB-44CC11?style=flat-square" />
+    <img alt="Binary 654.5 KB" src="https://img.shields.io/badge/size-654.5%20KB-44CC11?style=flat-square" />
     <img alt="Idle CPU 0.01%" src="https://img.shields.io/badge/idle%20CPU-~0.01%25-44CC11?style=flat-square" />
-    <img alt="Idle RAM 0.26 MB trimmed" src="https://img.shields.io/badge/idle%20RAM-0.26%20MB-6366F1?style=flat-square" />
+    <img alt="Idle RAM 0.25 MB trimmed" src="https://img.shields.io/badge/idle%20RAM-0.25%20MB-6366F1?style=flat-square" />
   </p>
   <p>
     <b>简体中文</b> ·
@@ -42,7 +42,7 @@
 - **覆盖 7 类常用桌面外设**：支持鼠标、键盘、头戴耳机、入耳式耳机、游戏手柄、触控笔与无线音箱，各设备可单独配置图标、命名与预警阈值。
 - **即开即看的四种电量载体**：
   - **托盘图标**：默认以透明背景矢量 `V•` 标志静默常驻（悬停查看全部设备电量），也可在设置中切换「环形图标 / 渐变剪影 / 极简数字」及 `100% / 125% / 150%` 缩放，或开启多设备独立图标。
-  - **任务栏内联条 & 桌面浮窗**：内建 5 套任务栏样式（内联 / 填充 / 环形 / 上图标下数值阵列胶囊 / 纯数字）与桌面浮窗样式，点击直接弹出主面板，仅在全屏独占游戏/视频时自动避让；右键托盘菜单提供 2 级高频快捷操作，系统设置采用三区卡片化布局（外观与主题 / 任务栏与托盘 / 通知与常规）。
+  - **任务栏内联条 & 桌面浮窗**：内建 5 套视觉居中的任务栏样式（内联 / 填充 / 环形 / 阵列 / 纯数字）与 4 套单层 Fluent 桌面悬浮卡（极简条 / 明细卡 / 焦点卡 / 四宫格）加原生亚克力右键菜单，点击直接弹出主面板；通过 `SetWinEventHook` 与无动画切换实现全屏零闪烁避让；系统设置采用 `外观 | 组件 | 常规` 三页签卡片化布局。
   - **双模式主面板**：「简约（Min）」一眼扫全设备，「专业（Pro）」展示协议路径、实时轮询策略与预估续航，顶部一键切换；支持无边框原位中文输入法重命名。
 - **自适应轮询 + 智能免打扰**：根据电量区间与插线充电状态动态伸缩采样周期；`CfgMgr32` 零打开监听 USB 热插拔与息屏挂起；全屏应用时自动推迟普通低电提示，仅保留 `≤ 4%` 紧急预警。
 - **多协议直连 + 自定义规则扩展**：兼容 2.4GHz HID、Logitech HID++、蓝牙 BLE / Classic、Apple AirPods 邻近广播、星闪 NearLink、Xbox One GIP / Xbox 360 XInput，同时内置 `--probe` 抓包工具与免重编译 `devices.ini` 规则。
@@ -67,20 +67,20 @@
 
 ---
 
-## 实测性能与体积（v0.2.7）
+## 实测性能与体积（v0.2.8）
 
-以下数据均基于 Release 产物（`dist/volti.exe`，Windows 11 x64，16 逻辑核心实机真实采样）：
+以下数据均基于 Release 产物（`target\release\volti.exe`，Windows 11 x64，16 逻辑核心实机真实采样）：
 
 | 指标 | 实测数据 | 说明 |
 | --- | --- | --- |
-| **独立可执行文件** | **696.50 KB**（`713,216 B`） | 静态链接 `libvcruntime`（仅用系统内置 UCRT），零 `VCRUNTIME140.dll` 依赖，链接开启 `/DEBUG:NONE` 与 `/OPT:ICF=10` |
-| **便携压缩包（ZIP）** | **366.52 KB**（`375,314 B`） | 含 `volti.exe`、`LICENSE` 与第三方声明 |
-| **安装程序（Inno Setup）** | **2.26 MB**（`2,374,718 B`） | 简体中文 / 英文双语自动适配，Per-User 安装无需 UAC 权限（Volti 本体压缩占 ~350 KB，向导壳体占 ~1.9 MB） |
-| **面板回收后私有内存** | **0.26 MB**（Private WS） | 面板关闭及悬停重绘后 400 ms 自动释放 DIB 并执行 `K32EmptyWorkingSet` |
-| **静默常驻任务栏内存** | **1.02 MB**（Private WS） | 总工作集 `5.36 MB`（10 秒静默采样期间零增长），WinRT / DirectWrite 均按需延迟初始化 |
-| **空闲 CPU 占用** | **~0.01%**（10 秒仅 `15.63 ms` 累计 CPU） | 无用户交互/90s 闲置期彻底挂起主动 HID 轮询，仅保留被动事件等待 |
-| **单帧绘制耗时** | **~2.13 ms**（`2,133 µs`） | 远低于 60Hz (`16.67 ms`) 与 120Hz (`8.33 ms`) 帧预算 |
-| **PE 静态导入表** | **零网络 / 零运行库包依赖** | `winhttp.dll` 与 `bcrypt.dll` 仅在更新时按需加载并立即卸载 |
+| **独立可执行文件** | **654.50 KB**（`670,208 B`） | 静态链接 `libvcruntime`（仅用系统内置 UCRT）、剔除 `Command`/`float fmt` 膨胀与路径前缀，开启 `/DEBUG:NONE` 与 `/OPT:ICF=10` |
+| **便携压缩包（ZIP）** | **349.35 KB**（`357,733 B`） | 含 `volti.exe`、`LICENSE` 与第三方声明 |
+| **安装程序（Inno Setup）** | **~2.25 MB** | 简体中文 / 英文双语自动适配，Per-User 安装无需 UAC 权限（GitHub Releases / CI 产物自带） |
+| **面板回收后私有工作集** | **0.25 MB**（`--smoke-test` Private WS） | 面板与悬浮卡闲置 `1.2s` / 隐藏后自动释放 `D2dCanvas` 并执行 `K32EmptyWorkingSet` |
+| **静默常驻工作集 / 私有提交** | **0.37 MB WS / 5.05 MB Priv** | 常驻仅 `12` 线程 / `46` 模块；后台检查改用 `--update-check-worker` 短命子进程，主进程终身不加载 `winhttp`/TLS 库 |
+| **空闲 CPU 占用** | **~0%（5 秒 `15.63 ms`）** | `SetWinEventHook` 事件驱动全屏感知，用户闲置 `≥ 90s` 或息屏时自动挂起全部定时器与 HID 轮询 |
+| **单帧绘制耗时** | **~2.5–3.3 ms**（`2,520–3,278 µs`） | Direct2D 软件渲染，远低于 60Hz (`16.67 ms`) 与 120Hz (`8.33 ms`) 帧预算 |
+| **PE 静态导入表** | **零 CRT / 零网络 / 零运行库依赖** | 无 `VCRUNTIME140.dll`，网络请求完全隔离在短命子进程中按需加载 |
 
 ---
 
@@ -88,11 +88,11 @@
 
 前往 [**GitHub Releases**](https://github.com/EvanRar/Volti/releases/latest) 或 [**国内镜像下载（Gitee Releases）**](https://gitee.com/Evanr5/Volti/releases) 选择以下任一方式获取：
 
-1. **安装版（推荐）**：下载 **`Volti-Setup-v0.2.7-x64.exe`**
+1. **安装版（推荐）**：下载 **`Volti-Setup-v0.2.8-x64.exe`**
    - 安装到 `%LOCALAPPDATA%\Programs\Volti`，**不弹出 UAC 权限框**；内置「简体中文 / English」语言选择框（按区域设置自动预选中文）；
    - 自动优雅关闭旧版本后覆盖升级，用户配置 `%APPDATA%\Volti\config.ini` 完整保留；
    - 支持从「Windows 设置 → 应用 → 已安装的应用」一键干净卸载。
-2. **绿色便携版**：下载 **`Volti-v0.2.7-x64-portable.zip`** 或单个 **`volti.exe`**
+2. **绿色便携版**：下载 **`Volti-v0.2.8-x64-portable.zip`** 或单个 **`volti.exe`**
    - 解压即运行；如需完全便携规则文件，将 `devices.ini` 放在 `volti.exe` 同目录即可。
 
 ---
@@ -148,7 +148,7 @@ scripts/           # 图标生成、介绍图渲染、发布编译与一键打�
 需要 **Windows 10/11 x64**、**Rust 1.85+ (Edition 2024)** 与 **Visual Studio 2022+ C++ Build Tools**（含 Windows SDK `rc.exe`）；打包安装程序另需 **Inno Setup 6**：
 
 ```powershell
-# 1. 运行全套编译与单元测试（43 项核心/UI/契约测试）
+# 1. 运行全套编译与单元测试（54 项核心/UI/契约测试）
 cargo check --workspace
 cargo test --workspace
 

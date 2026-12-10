@@ -678,6 +678,18 @@ impl VoltEngine {
     }
 
     pub fn generate_probe_report(&mut self, cfg: &AppConfig) -> String {
+        use core::fmt::Write;
+        fn push_hex(out: &mut String, bytes: &[u8], sep: char) {
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            for (idx, &b) in bytes.iter().enumerate() {
+                if idx > 0 {
+                    out.push(sep);
+                }
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0x0F) as usize] as char);
+            }
+        }
+
         let res = self.poll_once(cfg, true);
         let bt = enumerate_bluetooth_batteries();
         let gip = poll_gaming_input_batteries(&[], &self.cached_ifaces);
@@ -685,19 +697,21 @@ impl VoltEngine {
 
         let mut s = String::with_capacity(4096);
         s.push_str("=== Volti Peripheral Probe Report ===\r\n");
-        s.push_str(&format!(
+        let _ = write!(
+            s,
             "Poll time: {} ms | HID interfaces: {} | Active devices: {}\r\n\r\n",
             res.elapsed_ms,
             res.hid_iface_count,
             res.devices.len()
-        ));
+        );
 
         s.push_str("[Matched Volti Devices]\r\n");
         if res.devices.is_empty() {
             s.push_str("  (none)\r\n");
         } else {
             for d in &res.devices {
-                s.push_str(&format!(
+                let _ = write!(
+                    s,
                     "  - {} | kind={} | conn={} | proto={} | state={} | batt={} | power={} | id={}\r\n",
                     d.name,
                     crate::protocols::device_kind_name(d.kind),
@@ -707,30 +721,34 @@ impl VoltEngine {
                     battery_level_label(d.battery),
                     power_state_name(d.power_state),
                     d.id
-                ));
+                );
             }
         }
 
         s.push_str("\r\n[Raw Xbox One / GIP (Windows.Gaming.Input)]\r\n");
         if gip.debug_lines.is_empty() && gip.readings.is_empty() {
-            s.push_str(&format!(
+            let _ = write!(
+                s,
                 "  (no battery readings; raw active controllers: {})\r\n",
                 gip.active_gip_count
-            ));
+            );
         } else {
             for line in &gip.debug_lines {
-                s.push_str(&format!("  * {line}\r\n"));
+                s.push_str("  * ");
+                s.push_str(line);
+                s.push_str("\r\n");
             }
             for r in &gip.readings {
                 let bp = opt_pct_label(r.battery_percent);
-                s.push_str(&format!(
+                let _ = write!(
+                    s,
                     "  - {} ({:04X}:{:04X}) batt={bp}% state={} proto={}\r\n",
                     r.name,
                     r.vid,
                     r.pid,
                     power_state_name(r.power_state),
                     r.protocol_label
-                ));
+                );
             }
         }
 
@@ -740,10 +758,7 @@ impl VoltEngine {
         } else {
             for r in &xinput {
                 let bp = opt_pct_label(r.battery_percent);
-                s.push_str(&format!(
-                    "  - {} | batt={bp}% | {}\r\n",
-                    r.name, r.stable_id
-                ));
+                let _ = write!(s, "  - {} | batt={bp}% | {}\r\n", r.name, r.stable_id);
             }
         }
 
@@ -753,10 +768,11 @@ impl VoltEngine {
         } else {
             for r in &bt {
                 let bp = opt_pct_label(r.battery_percent);
-                s.push_str(&format!(
+                let _ = write!(
+                    s,
                     "  - {} ({:04X}:{:04X}) batt={bp}% src={}\r\n",
                     r.name, r.vid, r.pid, r.source_tag
-                ));
+                );
             }
         }
 
@@ -770,39 +786,39 @@ impl VoltEngine {
             diag_any = true;
             if let Some(dev) = HidHandle::open(&iface.path_wide, true, true) {
                 let rids = dev.collect_output_rids();
-                let rids_hex: Vec<String> = rids.iter().map(|b| format!("{b:02X}")).collect();
-                let mut p_line = format!(
-                    "  * {:04X}:{:04X} UP=0x{:04X} U=0x{:04X} in={} out={} feat={} out_rids=[{}]",
+                let _ = write!(
+                    s,
+                    "  * {:04X}:{:04X} UP=0x{:04X} U=0x{:04X} in={} out={} feat={} out_rids=[",
                     iface.vid,
                     iface.pid,
                     iface.usage_page,
                     iface.usage,
                     iface.input_len,
                     iface.output_len,
-                    iface.feature_len,
-                    rids_hex.join(",")
+                    iface.feature_len
                 );
+                push_hex(&mut s, &rids, ',');
+                s.push(']');
                 let mut buf = [0u8; 65];
                 for attempt in 0..3 {
                     if let Some(n) = dev.read_input(&mut buf, 45) {
-                        let show = n.min(40);
-                        let hex: Vec<String> = buf[..show].iter().map(|b| format!("{b:02X}")).collect();
-                        p_line.push_str(&format!(" | passive#{attempt}({n}B)={}", hex.join(" ")));
+                        let _ = write!(s, " | passive#{attempt}({n}B)=");
+                        push_hex(&mut s, &buf[..n.min(40)], ' ');
                         break;
                     }
                 }
-                s.push_str(&p_line);
                 s.push_str("\r\n");
 
                 let ilen = dev.input_len.clamp(2, 65);
                 for &rid in &[0x00u8, 0x01, 0x03, 0x06, 0x10, 0x12, 0x20] {
                     if dev.get_input_report(rid, &mut buf[..ilen]) {
-                        let show = ilen.min(40);
-                        let hex: Vec<String> = buf[..show].iter().map(|b| format!("{b:02X}")).collect();
-                        s.push_str(&format!(
-                            "  * {:04X}:{:04X} get_input_report(0x{rid:02X})={}\r\n",
-                            iface.vid, iface.pid, hex.join(" ")
-                        ));
+                        let _ = write!(
+                            s,
+                            "  * {:04X}:{:04X} get_input_report(0x{rid:02X})=",
+                            iface.vid, iface.pid
+                        );
+                        push_hex(&mut s, &buf[..ilen.min(40)], ' ');
+                        s.push_str("\r\n");
                     }
                 }
 
@@ -826,25 +842,21 @@ impl VoltEngine {
                     } else {
                         dev.write_output(&req[..olen])
                     };
-                    let mut resp_line = format!(
+                    let _ = write!(
+                        s,
                         "  * {:04X}:{:04X} cmd={label} write_ok={w_ok}",
                         iface.vid, iface.pid
                     );
                     for attempt in 0..4 {
                         if let Some(n) = dev.read_input(&mut buf, 75) {
-                            let show = n.min(40);
-                            let hex: Vec<String> = buf[..show].iter().map(|b| format!("{b:02X}")).collect();
-                            resp_line.push_str(&format!(" | rx#{attempt}({n}B)={}", hex.join(" ")));
+                            let _ = write!(s, " | rx#{attempt}({n}B)=");
+                            push_hex(&mut s, &buf[..n.min(40)], ' ');
                         }
                     }
-                    s.push_str(&resp_line);
                     s.push_str("\r\n");
                 }
             } else {
-                s.push_str(&format!(
-                    "  * {:04X}:{:04X} open_rw failed\r\n",
-                    iface.vid, iface.pid
-                ));
+                let _ = write!(s, "  * {:04X}:{:04X} open_rw failed\r\n", iface.vid, iface.pid);
             }
         }
         if !diag_any {
@@ -872,14 +884,14 @@ impl VoltEngine {
                     let w_ok = dev.set_feature(&req[..flen]);
                     let mut r = [0u8; 65];
                     let g_ok = dev.get_feature(0x00, &mut r[..flen]);
-                    let hex: Vec<String> = r[..flen.min(32)].iter().map(|b| format!("{b:02X}")).collect();
-                    s.push_str(&format!(
-                        "  * {:04X}:{:04X} (F7) flen={} set={w_ok} get={g_ok} data={}\r\n",
-                        iface.vid,
-                        iface.pid,
-                        flen,
-                        hex.join(" ")
-                    ));
+                    let _ = write!(
+                        s,
+                        "  * {:04X}:{:04X} (F7) flen={flen} set={w_ok} get={g_ok} data=",
+                        iface.vid, iface.pid
+                    );
+                    push_hex(&mut s, &r[..flen.min(32)], ' ');
+                    s.push_str("\r\n");
+
                     req.fill(0);
                     if off == 1 {
                         req[0] = 0x00;
@@ -889,26 +901,24 @@ impl VoltEngine {
                     let w82 = dev.set_feature(&req[..flen]);
                     let mut r82 = [0u8; 65];
                     let g82 = dev.get_feature(0x00, &mut r82[..flen]);
-                    let hex82: Vec<String> = r82[..flen.min(16)].iter().map(|b| format!("{b:02X}")).collect();
-                    s.push_str(&format!(
-                        "  * {:04X}:{:04X} (82) flen={} set={w82} get={g82} data={}\r\n",
-                        iface.vid,
-                        iface.pid,
-                        flen,
-                        hex82.join(" ")
-                    ));
+                    let _ = write!(
+                        s,
+                        "  * {:04X}:{:04X} (82) flen={flen} set={w82} get={g82} data=",
+                        iface.vid, iface.pid
+                    );
+                    push_hex(&mut s, &r82[..flen.min(16)], ' ');
+                    s.push_str("\r\n");
                 } else {
                     for &rid in &[0x00u8, 0x04, 0x05, 0x06, 0x08] {
                         let mut r = [0u8; 65];
                         if dev.get_feature(rid, &mut r[..flen]) {
-                            let hex: Vec<String> = r[..flen.min(24)].iter().map(|b| format!("{b:02X}")).collect();
-                            s.push_str(&format!(
-                                "  * {:04X}:{:04X} (feat rid=0x{rid:02X}) flen={} data={}\r\n",
-                                iface.vid,
-                                iface.pid,
-                                flen,
-                                hex.join(" ")
-                            ));
+                            let _ = write!(
+                                s,
+                                "  * {:04X}:{:04X} (feat rid=0x{rid:02X}) flen={flen} data=",
+                                iface.vid, iface.pid
+                            );
+                            push_hex(&mut s, &r[..flen.min(24)], ' ');
+                            s.push_str("\r\n");
                         }
                     }
                 }
@@ -927,7 +937,8 @@ impl VoltEngine {
         }
         for gk in &seen_groups {
             if let Some(first) = self.cached_ifaces.iter().find(|i| &i.group_key == gk) {
-                s.push_str(&format!(
+                let _ = write!(
+                    s,
                     "  * {:04X}:{:04X} group={} bt={} prod=\"{}\" mfg=\"{}\"\r\n",
                     first.vid,
                     first.pid,
@@ -935,9 +946,10 @@ impl VoltEngine {
                     first.is_bluetooth,
                     first.product,
                     first.manufacturer
-                ));
+                );
                 for iface in self.cached_ifaces.iter().filter(|i| &i.group_key == gk) {
-                    s.push_str(&format!(
+                    let _ = write!(
+                        s,
                         "      mi={:2} UP=0x{:04X} U=0x{:04X} in={} out={} feat={}\r\n",
                         iface.interface_num,
                         iface.usage_page,
@@ -945,7 +957,7 @@ impl VoltEngine {
                         iface.input_len,
                         iface.output_len,
                         iface.feature_len
-                    ));
+                    );
                 }
             }
         }

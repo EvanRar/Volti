@@ -3,6 +3,18 @@
 All notable changes to **Volti · 伏微** are documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.8] - 2026-12-10
+
+### 新增与优化
+- **全新单层 Win11 Fluent 桌面悬浮组件与原生右键菜单**：彻底消除旧版双层嵌套边框，重构为 **极简条 / 明细卡 / 焦点卡 / 四宫格** 4 套高完成度卡片（同步统一至设置页「组件」分段选择器）；右键改用与托盘同源的 `FluentMenuWindow` 原生亚克力菜单，支持全屏自动隐藏与闲置 `1.2s` 后自动释放 `D2dCanvas` 并回收工作集。
+- **任务栏组件视觉居中与无闪烁全屏恢复**：收紧任务栏嵌入留白并按图标与文字渲染边界精准居中；通过 `DWMWA_TRANSITIONS_FORCEDISABLED` 禁用显示过渡动画、零重绘恢复显示并向上遍历最多 64 个顶层窗口修复 Z-order，彻底消除从全屏播放/游戏切出后的闪烁与丢失现象。
+- **子进程隔离自动更新（`--update-check-worker`）**：后台更新检查独立拉起短命子进程完成后立即退出，主进程终身不加载 `winhttp.dll` / `WS2_32.dll` / `schannel.DLL` 等网络与 TLS 栈；常驻私有提交内存由 `11.35 MB` 降至 `~4.5–5.0 MB`、线程数由 `21` 减至 `12`。
+- **事件驱动全屏感知与空闲暂停**：改用 `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` 毫秒级响应前台切换与浏览器内全屏（窗口矩形变化检测），兜底定时器放宽至 `2000 ms` 并在用户闲置 `≥ 90s` 或息屏时自动挂起。
+- **Stable Rust 深度体积瘦身**：改用 `CreateProcessW` 与 `WriteFile` 直写消除 `std::process::Command`（`BTreeMap`）与 `stdout` 缓冲依赖，精简 `to_ini` / `generate_probe_report` / 模型层 `std::fmt` 与浮点格式化，并在发布构建开启 `--remap-path-prefix`，单文件体积从 `715.0 KB` 压降至 **`654.5 KB`**（`-60.5 KB` / `-8.5%`）。
+
+### 修复
+- **修复空闲 CPU 飙升与全屏检测开销**：调优检测链路，`GetWindowRect` 先于高耗时 `DwmGetWindowAttribute` RPC，栈上零分配 UTF-16 类名比对搭配前台与托盘状态缓存，大幅降低后台轮询唤醒成本。
+
 ## [0.2.7] - 2026-12-09
 
 ### 新增与优化

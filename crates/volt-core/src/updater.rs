@@ -5,10 +5,14 @@
 use core::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use windows::Win32::Foundation::{FreeLibrary, HMODULE};
+use windows::Win32::Foundation::{CloseHandle, FreeLibrary, HMODULE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MoveFileExW};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows::core::{PCSTR, PCWSTR, s, w};
+use windows::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CreateProcessW, GetExitCodeProcess, PROCESS_INFORMATION, STARTUPINFOW,
+    TerminateProcess, WaitForSingleObject,
+};
+use windows::core::{PCSTR, PCWSTR, PWSTR, s, w};
 
 pub const GITHUB_REPO: &str = "EvanRar/Volti";
 pub const GITEE_REPO: &str = "Evanr5/Volti";
@@ -807,6 +811,166 @@ pub fn check_for_updates(current_version: &str) -> UpdateCheckResult {
     UpdateCheckResult::Error(last_err)
 }
 
+fn push_kv_sanitized(out: &mut String, key: &str, val: &str) {
+    out.push_str(key);
+    out.push('=');
+    for ch in val.chars() {
+        out.push(if matches!(ch, '\r' | '\n' | '\0') { ' ' } else { ch });
+    }
+    out.push('\n');
+}
+
+pub fn encode_update_check_result(res: &UpdateCheckResult) -> String {
+    let mut out = String::with_capacity(256);
+    match res {
+        UpdateCheckResult::UpToDate { current, latest } => {
+            push_kv_sanitized(&mut out, "status", "uptodate");
+            push_kv_sanitized(&mut out, "current", current);
+            push_kv_sanitized(&mut out, "latest", latest);
+        }
+        UpdateCheckResult::Available(info) => {
+            push_kv_sanitized(&mut out, "status", "available");
+            push_kv_sanitized(&mut out, "version", &info.version);
+            push_kv_sanitized(&mut out, "tag_name", &info.tag_name);
+            push_kv_sanitized(&mut out, "release_url", &info.release_url);
+            push_kv_sanitized(&mut out, "download_url", &info.download_url);
+            if let Some(fb) = &info.fallback_download_url {
+                push_kv_sanitized(&mut out, "fallback_download_url", fb);
+            }
+            if let Some(sha) = &info.sha256 {
+                push_kv_sanitized(&mut out, "sha256", sha);
+            }
+            if let Some(notes) = &info.release_notes {
+                push_kv_sanitized(&mut out, "release_notes", notes);
+            }
+        }
+        UpdateCheckResult::Error(err) => {
+            push_kv_sanitized(&mut out, "status", "error");
+            push_kv_sanitized(&mut out, "error", err);
+        }
+    }
+    out
+}
+
+pub fn decode_update_check_result(text: &str) -> Option<UpdateCheckResult> {
+    let mut status = None;
+    let mut current = None;
+    let mut latest = None;
+    let mut version = None;
+    let mut tag_name = None;
+    let mut release_url = None;
+    let mut download_url = None;
+    let mut fallback_download_url = None;
+    let mut sha256 = None;
+    let mut release_notes = None;
+    let mut error = None;
+
+    for raw in text.lines() {
+        let line = raw.trim_end_matches('\r');
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        match k {
+            "status" => status = Some(v),
+            "current" => current = Some(v.to_string()),
+            "latest" => latest = Some(v.to_string()),
+            "version" => version = Some(v.to_string()),
+            "tag_name" => tag_name = Some(v.to_string()),
+            "release_url" => release_url = Some(v.to_string()),
+            "download_url" => download_url = Some(v.to_string()),
+            "fallback_download_url" => fallback_download_url = Some(v.to_string()),
+            "sha256" => sha256 = Some(v.to_string()),
+            "release_notes" => release_notes = Some(v.to_string()),
+            "error" => error = Some(v.to_string()),
+            _ => {}
+        }
+    }
+
+    match status? {
+        "uptodate" => Some(UpdateCheckResult::UpToDate {
+            current: current?,
+            latest: latest?,
+        }),
+        "available" => Some(UpdateCheckResult::Available(UpdateInfo {
+            version: version?,
+            tag_name: tag_name?,
+            release_url: release_url?,
+            download_url: download_url?,
+            fallback_download_url,
+            sha256,
+            release_notes,
+        })),
+        "error" => Some(UpdateCheckResult::Error(
+            error.unwrap_or_else(|| "Update check failed".to_string()),
+        )),
+        _ => None,
+    }
+}
+
+pub fn spawn_exe_with_args(exe: &Path, args: &str, wait_ms: Option<u32>) -> Result<u32, String> {
+    let exe_str = exe.to_string_lossy();
+    let exe_w = to_wide_z(&exe_str);
+    let mut cmd_str = String::with_capacity(exe_str.len() + args.len() + 4);
+    cmd_str.push('"');
+    cmd_str.push_str(&exe_str);
+    cmd_str.push('"');
+    if !args.is_empty() {
+        cmd_str.push(' ');
+        cmd_str.push_str(args);
+    }
+    let mut cmd_w = to_wide_z(&cmd_str);
+
+    let si = STARTUPINFOW {
+        cb: core::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut pi = PROCESS_INFORMATION::default();
+    unsafe {
+        CreateProcessW(
+            PCWSTR(exe_w.as_ptr()),
+            Some(PWSTR(cmd_w.as_mut_ptr())),
+            None,
+            None,
+            false,
+            CREATE_NO_WINDOW,
+            None,
+            None,
+            &si,
+            &mut pi,
+        )
+        .map_err(|e| format!("CreateProcessW failed: {e}"))?;
+    }
+
+    let result = match wait_ms {
+        Some(ms) => {
+            let wr = unsafe { WaitForSingleObject(pi.hProcess, ms) };
+            if wr != WAIT_OBJECT_0 {
+                unsafe {
+                    let _ = TerminateProcess(pi.hProcess, 1);
+                }
+                Err("Update worker timed out".to_string())
+            } else {
+                let mut code: u32 = 1;
+                unsafe {
+                    let _ = GetExitCodeProcess(pi.hProcess, &mut code);
+                }
+                Ok(code)
+            }
+        }
+        None => Ok(0),
+    };
+
+    unsafe {
+        if !pi.hThread.is_invalid() {
+            let _ = CloseHandle(pi.hThread);
+        }
+        if !pi.hProcess.is_invalid() {
+            let _ = CloseHandle(pi.hProcess);
+        }
+    }
+    result
+}
+
 pub fn download_and_install_update(info: &UpdateInfo) -> Result<(), String> {
     if info.download_url.is_empty() {
         return Err("No downloadable volti.exe asset in release".to_string());
@@ -888,9 +1052,8 @@ pub fn download_and_install_update(info: &UpdateInfo) -> Result<(), String> {
         return Err(e);
     }
 
-    std::process::Command::new(&cur_exe)
-        .arg("--updated")
-        .spawn()
+    spawn_exe_with_args(&cur_exe, "--updated", None)
+        .map(|_| ())
         .map_err(|e| format!("Failed to relaunch updated Volti: {e}"))?;
 
     Ok(())
@@ -1038,5 +1201,71 @@ mod tests {
             extract_asset_url(github_json, "volti.exe").as_deref(),
             Some("https://github.com/EvanRar/Volti/releases/download/v0.2.2/volti.exe")
         );
+    }
+
+    #[test]
+    fn update_check_ipc_round_trips_all_variants() {
+        let up_to_date = UpdateCheckResult::UpToDate {
+            current: "0.2.7".to_string(),
+            latest: "0.2.7".to_string(),
+        };
+        assert_eq!(
+            decode_update_check_result(&encode_update_check_result(&up_to_date)),
+            Some(up_to_date)
+        );
+
+        let full = UpdateCheckResult::Available(UpdateInfo {
+            version: "0.2.8".to_string(),
+            tag_name: "v0.2.8".to_string(),
+            release_url: "https://github.com/EvanRar/Volti/releases/tag/v0.2.8".to_string(),
+            download_url: "https://gitee.com/Evanr5/Volti/releases/download/v0.2.8/volti.exe"
+                .to_string(),
+            fallback_download_url: Some(
+                "https://github.com/EvanRar/Volti/releases/download/v0.2.8/volti.exe".to_string(),
+            ),
+            sha256: Some("a".repeat(64)),
+            release_notes: Some("更新内容\n修复全屏\r\n优化体积".to_string()),
+        });
+        let decoded = decode_update_check_result(&encode_update_check_result(&full))
+            .expect("decode available");
+        assert_eq!(
+            decoded,
+            UpdateCheckResult::Available(UpdateInfo {
+                version: "0.2.8".to_string(),
+                tag_name: "v0.2.8".to_string(),
+                release_url: "https://github.com/EvanRar/Volti/releases/tag/v0.2.8".to_string(),
+                download_url: "https://gitee.com/Evanr5/Volti/releases/download/v0.2.8/volti.exe"
+                    .to_string(),
+                fallback_download_url: Some(
+                    "https://github.com/EvanRar/Volti/releases/download/v0.2.8/volti.exe"
+                        .to_string(),
+                ),
+                sha256: Some("a".repeat(64)),
+                release_notes: Some("更新内容 修复全屏  优化体积".to_string()),
+            })
+        );
+
+        let minimal = UpdateCheckResult::Available(UpdateInfo {
+            version: "0.2.8".to_string(),
+            tag_name: "v0.2.8".to_string(),
+            release_url: "https://example.com/r".to_string(),
+            download_url: "https://example.com/volti.exe".to_string(),
+            fallback_download_url: None,
+            sha256: None,
+            release_notes: None,
+        });
+        assert_eq!(
+            decode_update_check_result(&encode_update_check_result(&minimal)),
+            Some(minimal)
+        );
+
+        let err = UpdateCheckResult::Error("network\ntimeout".to_string());
+        assert_eq!(
+            decode_update_check_result(&encode_update_check_result(&err)),
+            Some(UpdateCheckResult::Error("network timeout".to_string()))
+        );
+
+        assert_eq!(decode_update_check_result(""), None);
+        assert_eq!(decode_update_check_result("status=bogus\n"), None);
     }
 }

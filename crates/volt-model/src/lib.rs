@@ -268,6 +268,34 @@ pub enum BatteryLevel {
     Unsupported,
 }
 
+fn push_u32(out: &mut String, mut val: u32) {
+    let mut buf = [0u8; 10];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (val % 10) as u8;
+        val /= 10;
+        if val == 0 {
+            break;
+        }
+    }
+    if let Ok(s) = core::str::from_utf8(&buf[i..]) {
+        out.push_str(s);
+    }
+}
+
+fn fmt_num_suffix(a: u32, mid: Option<u32>, pre: &str, suf: &str) -> String {
+    let mut out = String::with_capacity(pre.len() + suf.len() + 12);
+    out.push_str(pre);
+    push_u32(&mut out, a);
+    if let Some(b) = mid {
+        out.push('–');
+        push_u32(&mut out, b);
+    }
+    out.push_str(suf);
+    out
+}
+
 impl BatteryLevel {
     pub fn percent(self) -> Option<u8> {
         match self {
@@ -279,12 +307,8 @@ impl BatteryLevel {
     pub fn format_short(self, show_percent_sign: bool) -> String {
         match self {
             Self::Known(p) => {
-                let p = p.min(100);
-                if show_percent_sign {
-                    format!("{p}%")
-                } else {
-                    format!("{p}")
-                }
+                let p = u32::from(p.min(100));
+                fmt_num_suffix(p, None, "", if show_percent_sign { "%" } else { "" })
             }
             Self::Unknown | Self::Unsupported => "—".to_string(),
         }
@@ -352,21 +376,21 @@ impl EnduranceEstimate {
 
     pub fn format_text(self, locale: Locale) -> String {
         match (self, locale) {
-            (Self::ExactHours(h), Locale::ZhCn) => format!("约 {h} 小时"),
-            (Self::ExactHours(h), Locale::EnUs) => format!("~{h}h left"),
-            (Self::Days(d), Locale::ZhCn) => format!("约 {d} 天"),
-            (Self::Days(d), Locale::EnUs) => format!("~{d}d left"),
-            (Self::DayRange(a, b), Locale::ZhCn) => format!("约 {a}–{b} 天"),
-            (Self::DayRange(a, b), Locale::EnUs) => format!("~{a}–{b}d left"),
+            (Self::ExactHours(h), Locale::ZhCn) => fmt_num_suffix(h, None, "约 ", " 小时"),
+            (Self::ExactHours(h), Locale::EnUs) => fmt_num_suffix(h, None, "~", "h left"),
+            (Self::Days(d), Locale::ZhCn) => fmt_num_suffix(d, None, "约 ", " 天"),
+            (Self::Days(d), Locale::EnUs) => fmt_num_suffix(d, None, "~", "d left"),
+            (Self::DayRange(a, b), Locale::ZhCn) => fmt_num_suffix(a, Some(b), "约 ", " 天"),
+            (Self::DayRange(a, b), Locale::EnUs) => fmt_num_suffix(a, Some(b), "~", "d left"),
             _ => self.format_label(locale).to_string(),
         }
     }
 
     pub fn format_compact(self, locale: Locale) -> String {
         match (self, locale) {
-            (Self::ExactHours(h), _) => format!("{h}h"),
-            (Self::Days(d), _) => format!("{d}d"),
-            (Self::DayRange(a, b), _) => format!("{a}–{b}d"),
+            (Self::ExactHours(h), _) => fmt_num_suffix(h, None, "", "h"),
+            (Self::Days(d), _) => fmt_num_suffix(d, None, "", "d"),
+            (Self::DayRange(a, b), _) => fmt_num_suffix(a, Some(b), "", "d"),
             (Self::Charging, Locale::ZhCn) => "充电".to_string(),
             (Self::Charging, Locale::EnUs) => "Chg".to_string(),
             (Self::Full, Locale::ZhCn) => "满电".to_string(),

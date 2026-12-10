@@ -39,6 +39,64 @@ fn draw_charging_corner_badge(
     );
 }
 
+/// Computes a tight, optically balanced taskbar pill width (in DIP) for `devices`.
+pub fn estimated_bar_dip_width(style: WidgetStyle, devices: &[DeviceSnapshot]) -> f32 {
+    let visible: Vec<&DeviceSnapshot> = devices
+        .iter()
+        .filter(|d| d.show_in_widget)
+        .take(4)
+        .collect();
+    let count = visible.len().clamp(1, 4);
+    let n = count as f32;
+    let body = match style {
+        WidgetStyle::Inline => {
+            if visible.is_empty() {
+                52.0
+            } else {
+                let slots_w: f32 = visible
+                    .iter()
+                    .map(|d| {
+                        let txt = d.battery.format_short(true);
+                        let txt_w = match txt.chars().count() {
+                            0 | 1 => 16.0,
+                            2 => 21.0,
+                            3 => 28.0,
+                            _ => 36.0,
+                        };
+                        18.5 + 4.5 + txt_w
+                    })
+                    .sum();
+                slots_w + (count.saturating_sub(1) as f32) * 12.0
+            }
+        }
+        WidgetStyle::Numeric => {
+            if visible.is_empty() {
+                34.0
+            } else {
+                let slots_w: f32 = visible
+                    .iter()
+                    .map(|d| {
+                        let txt = d.battery.format_short(true);
+                        let txt_w = match txt.chars().count() {
+                            0 | 1 => 16.0,
+                            2 => 21.0,
+                            3 => 28.0,
+                            _ => 36.0,
+                        };
+                        txt_w + if d.power_state == PowerState::Charging { 12.0 } else { 0.0 }
+                    })
+                    .sum();
+                slots_w + (count.saturating_sub(1) as f32) * 10.0
+            }
+        }
+        WidgetStyle::Fill => n * 26.0 + (n - 1.0) * 14.0,
+        WidgetStyle::Ring => n * 28.0 + (n - 1.0) * 12.0,
+        WidgetStyle::Array => n * 34.0 + (n - 1.0) * 8.0 + 12.0,
+        _ => n * 52.0 + (n - 1.0) * 12.0,
+    };
+    body + 20.0
+}
+
 /// Draws up to `max_devices` devices in the requested `WidgetStyle` inside `bounds`.
 pub fn draw_widget_style(
     canvas: &D2dCanvas,
@@ -62,20 +120,33 @@ pub fn draw_widget_style(
 
     match style {
         WidgetStyle::Numeric => {
-            let slot_w = 48.0;
             let gap = 10.0;
-            let mut x = r.x;
-            for dev in visible {
-                let text = dev.battery.format_short(show_percent_sign);
-                let cell = RectF::new(x, r.y, slot_w, r.height);
+            let items: Vec<(&DeviceSnapshot, String, f32, bool)> = visible
+                .iter()
+                .map(|&dev| {
+                    let text = dev.battery.format_short(show_percent_sign);
+                    let tw = canvas
+                        .measure_text(&text, TextStyle::TaskbarDigit, true)
+                        .width
+                        .max(14.0);
+                    let chg = dev.power_state == PowerState::Charging;
+                    let sw = tw + if chg { 12.0 } else { 0.0 };
+                    (dev, text, sw, chg)
+                })
+                .collect();
+            let total_w: f32 = items.iter().map(|i| i.2).sum::<f32>()
+                + (items.len().saturating_sub(1) as f32) * gap;
+            let mut x = r.x + ((r.width - total_w) * 0.5).max(0.0);
+            for (dev, text, sw, chg) in items {
                 let col = if dev.connection_state == volt_model::ConnectionState::Offline {
                     theme.status_offline
                 } else {
                     theme.battery_vibrant_color(dev)
                 };
+                let tw = sw - if chg { 12.0 } else { 0.0 };
                 canvas.draw_text(
                     &text,
-                    cell,
+                    RectF::new(x, r.y, tw, r.height),
                     TextStyle::TaskbarDigit,
                     col,
                     HAlign::Center,
@@ -83,23 +154,35 @@ pub fn draw_widget_style(
                     true,
                     false,
                 );
-                if dev.power_state == PowerState::Charging {
+                if chg {
                     draw_glyph(
                         canvas,
-                        RectF::new(x + slot_w - 10.5, r.y + (r.height - 10.5) * 0.5, 10.5, 10.5),
+                        RectF::new(x + tw + 1.5, r.y + (r.height - 10.5) * 0.5, 10.5, 10.5),
                         GlyphKind::ChargingBolt,
                         col,
                         1.25,
                     );
                 }
-                x += slot_w + gap;
+                x += sw + gap;
             }
         }
         WidgetStyle::Inline => {
-            let slot_w = 70.0;
             let gap = 12.0;
-            let mut x = r.x;
-            for dev in visible {
+            let items: Vec<(&DeviceSnapshot, String, f32)> = visible
+                .iter()
+                .map(|&dev| {
+                    let text = dev.battery.format_short(show_percent_sign);
+                    let tw = canvas
+                        .measure_text(&text, TextStyle::TaskbarDigit, true)
+                        .width
+                        .max(14.0);
+                    (dev, text, 18.5 + 4.5 + tw)
+                })
+                .collect();
+            let total_w: f32 = items.iter().map(|i| i.2).sum::<f32>()
+                + (items.len().saturating_sub(1) as f32) * gap;
+            let mut x = r.x + ((r.width - total_w) * 0.5).max(0.0);
+            for (dev, text, sw) in items {
                 let icon_rect = RectF::new(x, r.y + (r.height - 18.5) * 0.5, 18.5, 18.5);
                 draw_device_outline_icon(canvas, icon_rect, dev.kind, theme.text_primary, 1.45);
                 if dev.power_state == PowerState::Charging {
@@ -111,8 +194,7 @@ pub fn draw_widget_style(
                         4.6,
                     );
                 }
-                let text = dev.battery.format_short(show_percent_sign);
-                let txt_rect = RectF::new(x + 22.5, r.y, slot_w - 22.5, r.height);
+                let txt_rect = RectF::new(x + 23.0, r.y, (sw - 23.0).max(12.0), r.height);
                 let col = if dev.connection_state == volt_model::ConnectionState::Offline {
                     theme.status_offline
                 } else {
@@ -128,11 +210,17 @@ pub fn draw_widget_style(
                     true,
                     false,
                 );
-                x += slot_w + gap;
+                x += sw + gap;
             }
         }
         WidgetStyle::Array => {
-            let pill = RectF::new(r.x, r.y + 1.5, r.width, (r.height - 3.0).max(28.0));
+            let slot_w = 34.0;
+            let gap = 8.0;
+            let n = visible.len() as f32;
+            let content_w = n * slot_w + (n - 1.0).max(0.0) * gap + 12.0;
+            let pill_w = content_w.min(r.width);
+            let pill_x = r.x + ((r.width - pill_w) * 0.5).max(0.0);
+            let pill = RectF::new(pill_x, r.y + 1.5, pill_w, (r.height - 3.0).max(28.0));
             let pill_bg = if theme.is_dark {
                 Color::new(1.0, 1.0, 1.0, 0.08)
             } else {
@@ -141,8 +229,6 @@ pub fn draw_widget_style(
             canvas.fill_rounded_rect(pill, 7.5, pill_bg);
             canvas.stroke_rounded_rect(pill, 7.5, 1.0, dpi, theme.stroke_subtle);
 
-            let slot_w = 34.0;
-            let gap = 8.0;
             let mut x = pill.x + 6.0;
             for (idx, dev) in visible.into_iter().enumerate() {
                 if idx > 0 {
@@ -201,7 +287,9 @@ pub fn draw_widget_style(
         WidgetStyle::Ring => {
             let ring_sz = (r.height - 4.0).clamp(26.0, 30.0);
             let gap = 12.0;
-            let mut x = r.x;
+            let total_w = (visible.len() as f32) * ring_sz
+                + (visible.len().saturating_sub(1) as f32) * gap;
+            let mut x = r.x + ((r.width - total_w) * 0.5).max(0.0);
             for dev in visible {
                 let ring_rect = RectF::new(x, r.y + (r.height - ring_sz) * 0.5, ring_sz, ring_sz);
                 let c = ring_rect.center();
@@ -242,7 +330,9 @@ pub fn draw_widget_style(
         WidgetStyle::Fill => {
             let icon_sz = (r.height - 6.0).clamp(24.0, 28.0);
             let gap = 14.0;
-            let mut x = r.x;
+            let total_w = (visible.len() as f32) * icon_sz
+                + (visible.len().saturating_sub(1) as f32) * gap;
+            let mut x = r.x + ((r.width - total_w) * 0.5).max(0.0);
             for dev in visible {
                 let icon_rect = RectF::new(x, r.y + (r.height - icon_sz) * 0.5, icon_sz, icon_sz);
                 draw_filled_device_icon(canvas, theme, dpi, icon_rect, dev);

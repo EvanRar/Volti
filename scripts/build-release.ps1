@@ -29,7 +29,12 @@ $tmpCmd = Join-Path ([System.IO.Path]::GetTempPath()) ("volti_build_" + [System.
 
 Push-Location $RootDir
 try {
-    $env:RUSTFLAGS = "-C link-arg=/NODEFAULTLIB:vcruntime.lib -C link-arg=libvcruntime.lib -C link-arg=/DEBUG:NONE -C link-arg=/OPT:REF -C link-arg=/OPT:ICF=10 -C link-arg=/NOVCFEATURE -C link-arg=/NOCOFFGRPINFO"
+    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+    $regSrc = Join-Path $cargoHome "registry\src"
+    $flags = "-C link-arg=/NODEFAULTLIB:vcruntime.lib -C link-arg=libvcruntime.lib -C link-arg=/DEBUG:NONE -C link-arg=/OPT:REF -C link-arg=/OPT:ICF=10 -C link-arg=/NOVCFEATURE -C link-arg=/NOCOFFGRPINFO"
+    if ($regSrc -notmatch '\s') { $flags += " --remap-path-prefix=$regSrc=c" }
+    if ($RootDir -notmatch '\s') { $flags += " --remap-path-prefix=$RootDir=v" }
+    $env:RUSTFLAGS = $flags
     $cmdLines = @(
         "@echo off",
         "call `"$vcvars`" >nul 2>&1",

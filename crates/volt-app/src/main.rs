@@ -22,12 +22,11 @@ use flyout::{
 use menu::{
     FluentMenuWindow, MCMD_CHECK_UPDATES, MCMD_EXIT, MCMD_OPEN_FLYOUT, MCMD_OPEN_SETTINGS,
     MCMD_REFRESH, MCMD_SET_BACKDROP, MCMD_SET_BAR_STYLE, MCMD_SET_FLYOUT_MODE, MCMD_SET_THEME,
-    MCMD_SET_TRAY_STYLE, MCMD_TOGGLE_AUTOSTART, MCMD_TOGGLE_BAR, MCMD_TOGGLE_MULTI_TRAY,
-    MCMD_TOGGLE_WIDGET, WM_VOLT_MENU_CMD,
+    MCMD_SET_TRAY_STYLE, MCMD_SET_WIDGET_STYLE, MCMD_TOGGLE_AUTOSTART, MCMD_TOGGLE_BAR,
+    MCMD_TOGGLE_MULTI_TRAY, MCMD_TOGGLE_WIDGET, WM_VOLT_MENU_CMD,
 };
 use std::collections::{HashMap, VecDeque};
-use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use taskbar_bar::{
@@ -39,15 +38,16 @@ use volt_core::config::{app_data_dir, set_autostart};
 use volt_core::{
     AdaptiveScheduler, AppConfig, CURRENT_VERSION, NotificationEngine, NotificationEvent,
     NotificationKind, PassiveHidWatcher, UpdateCheckResult, UpdateInfo, VoltEngine,
-    check_for_updates, cleanup_old_executable, detect_smart_dnd, download_and_install_update,
-    format_refresh_label, unix_now_secs,
+    check_for_updates, cleanup_old_executable, decode_update_check_result, detect_smart_dnd,
+    download_and_install_update, encode_update_check_result, format_refresh_label,
+    spawn_exe_with_args, unix_now_secs,
 };
 use volt_model::{
     BackdropMode, DeviceSnapshot, DndState, FlyoutMode, Locale, PowerState, RefreshPolicy,
-    ThemeMode, TrayIconStyle, WidgetStyle,
+    ThemeMode, TrayIconStyle,
 };
 use widget::{
-    WCMD_DISABLE_WIDGET, WCMD_OPEN_FLYOUT, WCMD_POS_CHANGED, WCMD_STYLE_CHANGED,
+    DESKTOP_WIDGET_STYLES, WCMD_OPEN_FLYOUT, WCMD_POS_CHANGED, WCMD_SHOW_MENU, WCMD_TRIM_WS,
     WM_VOLT_WIDGET_CMD, WidgetWindow,
 };
 use windows::Win32::Devices::HumanInterfaceDevice::HidD_GetHidGuid;
@@ -90,6 +90,7 @@ use windows::core::{GUID, PCWSTR, w};
 
 const WM_VOLT_SNAPSHOT_READY: u32 = WM_APP + 2;
 const WM_VOLT_UPDATE_RESULT: u32 = WM_APP + 3;
+const WM_VOLT_FOREGROUND_CHANGED: u32 = WM_APP + 4;
 const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
 const TIMER_DEBOUNCE_HOTPLUG: usize = 10;
 const TIMER_DEBOUNCE_RESUME: usize = 11;
@@ -98,6 +99,9 @@ const TIMER_DEBOUNCE_HOTPLUG_FOLLOWUP: usize = 13;
 const TIMER_IDLE_WATCH: usize = 14;
 const TIMER_WAKE_FROM_IDLE: usize = 15;
 const USER_IDLE_THRESHOLD_MS: u32 = 90_000;
+const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
+const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
+const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
 const DBT_DEVNODES_CHANGED: u32 = 0x0007;
 const GUID_CONSOLE_DISPLAY_STATE: GUID = GUID::from_u128(0x6FE69556_704A_47A0_8F24_C28D936FDA47);
 const GUID_DEVINTERFACE_USB_DEVICE: GUID = GUID::from_u128(0xA5DCBF10_6530_11D2_901F_00C04FB951ED);
@@ -106,9 +110,83 @@ const GUID_DEVINTERFACE_BLUETOOTH_DEVICE: GUID =
 const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
 const NIN_BALLOONUSERCLICK: u32 = 0x0405;
 
+type HWINEVENTHOOK = *mut core::ffi::c_void;
+type WinEventProc = unsafe extern "system" fn(
+    hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    id_event_thread: u32,
+    dwms_event_time: u32,
+);
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetTickCount() -> u32;
+    fn GetStdHandle(n_std_handle: u32) -> HANDLE;
+    fn WriteFile(
+        h_file: HANDLE,
+        lp_buffer: *const u8,
+        n_number_of_bytes_to_write: u32,
+        lp_number_of_bytes_written: *mut u32,
+        lp_overlapped: *mut core::ffi::c_void,
+    ) -> i32;
+}
+
+fn write_stdout_bytes(mut bytes: &[u8]) {
+    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5;
+    let h = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+    if h.is_invalid() {
+        return;
+    }
+    while !bytes.is_empty() {
+        let chunk = bytes.len().min(u32::MAX as usize) as u32;
+        let mut written: u32 = 0;
+        let ok = unsafe { WriteFile(h, bytes.as_ptr(), chunk, &mut written, core::ptr::null_mut()) };
+        if ok == 0 || written == 0 {
+            break;
+        }
+        bytes = &bytes[written as usize..];
+    }
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn SetWinEventHook(
+        event_min: u32,
+        event_max: u32,
+        hmod_win_event_proc: HMODULE,
+        pfn_win_event_proc: WinEventProc,
+        id_process: u32,
+        id_thread: u32,
+        dw_flags: u32,
+    ) -> HWINEVENTHOOK;
+    fn UnhookWinEvent(h_win_event_hook: HWINEVENTHOOK) -> i32;
+}
+
+static FOREGROUND_NOTIFY_HOST: AtomicIsize = AtomicIsize::new(0);
+static FOREGROUND_NOTIFY_PENDING: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "system" fn win_event_foreground_proc(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    _hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _id_event_thread: u32,
+    _dwms_event_time: u32,
+) {
+    let raw_host = FOREGROUND_NOTIFY_HOST.load(Ordering::Acquire);
+    if raw_host == 0 {
+        return;
+    }
+    if !FOREGROUND_NOTIFY_PENDING.swap(true, Ordering::AcqRel) {
+        let host = HWND(raw_host as *mut core::ffi::c_void);
+        unsafe {
+            let _ = PostMessageW(Some(host), WM_VOLT_FOREGROUND_CHANGED, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 fn user_idle_ms() -> u32 {
@@ -127,6 +205,21 @@ fn user_idle_ms() -> u32 {
 enum UpdateOutcome {
     Checked { quiet: bool, result: UpdateCheckResult },
     Installed(Result<(), String>),
+}
+
+fn join2(a: &str, b: &str) -> String {
+    let mut s = String::with_capacity(a.len() + b.len());
+    s.push_str(a);
+    s.push_str(b);
+    s
+}
+
+fn join3(a: &str, b: &str, c: &str) -> String {
+    let mut s = String::with_capacity(a.len() + b.len() + c.len());
+    s.push_str(a);
+    s.push_str(b);
+    s.push_str(c);
+    s
 }
 
 pub fn disable_window_ime(hwnd: HWND) {
@@ -160,12 +253,23 @@ unsafe impl Send for SendHwnd {}
 unsafe impl Sync for SendHwnd {}
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(worker_idx) = args.iter().position(|a| a == "--update-check-worker") {
+        let res = check_for_updates(CURRENT_VERSION);
+        let payload = encode_update_check_result(&res);
+        if let Some(path) = args.get(worker_idx + 1).filter(|p| !p.starts_with("--")) {
+            let _ = std::fs::write(path, payload.as_bytes());
+        } else {
+            write_stdout_bytes(payload.as_bytes());
+        }
+        return;
+    }
+
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let is_updated_relaunch = args.iter().any(|a| a == "--updated");
     if is_updated_relaunch {
         cleanup_old_executable(true);
@@ -250,35 +354,36 @@ fn run_probe_cli() {
     let _ = std::fs::create_dir_all(&out_dir);
     let _ = std::fs::write(out_dir.join("probe.txt"), &report);
 
-    let mut stdout = std::io::stdout().lock();
-    let _ = stdout.write_all(report.as_bytes());
-    let _ = stdout.flush();
+    write_stdout_bytes(report.as_bytes());
 }
 
-fn read_private_ws_mb() -> f64 {
+fn read_private_ws_hundredths_mb() -> u64 {
     unsafe {
         let proc_h = GetCurrentProcess();
         let mut ex2 = PROCESS_MEMORY_COUNTERS_EX2 {
             cb: core::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
             ..Default::default()
         };
-        if K32GetProcessMemoryInfo(
+        let bytes = if K32GetProcessMemoryInfo(
             proc_h,
             &mut ex2 as *mut PROCESS_MEMORY_COUNTERS_EX2 as *mut PROCESS_MEMORY_COUNTERS,
             ex2.cb,
         )
         .as_bool()
         {
-            return ex2.PrivateWorkingSetSize as f64 / (1024.0 * 1024.0);
-        }
-        let mut basic = PROCESS_MEMORY_COUNTERS {
-            cb: core::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-            ..Default::default()
+            ex2.PrivateWorkingSetSize as u64
+        } else {
+            let mut basic = PROCESS_MEMORY_COUNTERS {
+                cb: core::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                ..Default::default()
+            };
+            if K32GetProcessMemoryInfo(proc_h, &mut basic, basic.cb).as_bool() {
+                basic.WorkingSetSize as u64
+            } else {
+                0
+            }
         };
-        if K32GetProcessMemoryInfo(proc_h, &mut basic, basic.cb).as_bool() {
-            return basic.WorkingSetSize as f64 / (1024.0 * 1024.0);
-        }
-        0.0
+        (bytes.saturating_mul(100) + 524_288) / (1024 * 1024)
     }
 }
 
@@ -300,21 +405,20 @@ fn run_smoke_test() -> i32 {
         Ok(mut flyout) => flyout.run_smoke_paint_cycle(),
         Err(_) => 0,
     };
-    let private_ws_mb = read_private_ws_mb();
+    let ws100 = read_private_ws_hundredths_mb();
 
     let line = format!(
-        "VOLTI_APP_SMOKE_OK devices={} poll_ms={} paint_us={} private_ws_mb={:.2} tray_ok={} bar_ok={} menu_ok={}\n",
+        "VOLTI_APP_SMOKE_OK devices={} poll_ms={} paint_us={} private_ws_mb={}.{:02} tray_ok={} bar_ok={} menu_ok={}\n",
         res.devices.len(),
         res.elapsed_ms,
         paint_us,
-        private_ws_mb,
+        ws100 / 100,
+        ws100 % 100,
         tray_ok,
         bar_ok,
         menu_ok
     );
-    let mut stdout = std::io::stdout().lock();
-    let _ = stdout.write_all(line.as_bytes());
-    let _ = stdout.flush();
+    write_stdout_bytes(line.as_bytes());
 
     if tray_ok && bar_ok && menu_ok && paint_us > 0 {
         0
@@ -343,6 +447,7 @@ struct HostAppState {
     hdev_notifies: Vec<HDEVNOTIFY>,
     hpower_notify: HPOWERNOTIFY,
     was_user_idle: bool,
+    display_is_off: bool,
     update_busy: bool,
     auto_update_initial_done: bool,
     pending_update_balloon: bool,
@@ -499,6 +604,7 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
         hdev_notifies,
         hpower_notify,
         was_user_idle: false,
+        display_is_off: false,
         update_busy: false,
         auto_update_initial_done: false,
         pending_update_balloon: false,
@@ -506,9 +612,23 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
         last_snapshot_at: None,
     });
 
+    FOREGROUND_NOTIFY_PENDING.store(false, Ordering::Release);
+    FOREGROUND_NOTIFY_HOST.store(host_hwnd.0 as isize, Ordering::Release);
+    let fg_hook = unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            HMODULE::default(),
+            win_event_foreground_proc,
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        )
+    };
+
     unsafe {
         SetWindowLongPtrW(host_hwnd, GWLP_USERDATA, (&*host_state) as *const HostAppState as isize);
-        let _ = SetTimer(Some(host_hwnd), TIMER_IDLE_WATCH, 5_000, None);
+        let _ = SetTimer(Some(host_hwnd), TIMER_IDLE_WATCH, 10_000, None);
         let _ = SetTimer(Some(host_hwnd), TIMER_AUTO_UPDATE, 90_000, None);
     }
 
@@ -650,6 +770,13 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
         }
     }
 
+    FOREGROUND_NOTIFY_HOST.store(0, Ordering::Release);
+    if !fg_hook.is_null() {
+        unsafe {
+            let _ = UnhookWinEvent(fg_hook);
+        }
+    }
+
     host_state.stop_flag.store(true, Ordering::Release);
     if !wake_event.is_invalid() {
         unsafe {
@@ -666,6 +793,14 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
 }
 
 impl HostAppState {
+    fn sync_idle_timer_pause(&mut self) {
+        let pause = self.was_user_idle || self.display_is_off;
+        self.taskbar_bar.set_sync_paused(pause);
+        if let Some(w) = &mut self.widget {
+            w.set_sync_paused(pause);
+        }
+    }
+
     fn show_context_menu(&mut self, host_hwnd: HWND, pt: POINT) {
         if self.menu.is_none()
             && let Ok(m) = FluentMenuWindow::create(host_hwnd, &self.cfg)
@@ -674,6 +809,17 @@ impl HostAppState {
         }
         if let Some(m) = &mut self.menu {
             m.show_at(&self.cfg, pt);
+        }
+    }
+
+    fn show_widget_context_menu(&mut self, host_hwnd: HWND, pt: POINT) {
+        if self.menu.is_none()
+            && let Ok(m) = FluentMenuWindow::create(host_hwnd, &self.cfg)
+        {
+            self.menu = Some(m);
+        }
+        if let Some(m) = &mut self.menu {
+            m.show_widget_menu_at(&self.cfg, pt);
         }
     }
 
@@ -717,6 +863,9 @@ impl HostAppState {
                 Some(w) => w.update(&self.cfg, &self.devices),
                 None => {
                     self.widget = WidgetWindow::create(host_hwnd, &self.cfg, &self.devices).ok();
+                    if let Some(w) = &mut self.widget {
+                        w.set_sync_paused(self.was_user_idle || self.display_is_off);
+                    }
                 }
             }
         } else {
@@ -769,10 +918,40 @@ impl HostAppState {
         let target = SendHwnd(host_hwnd);
         std::thread::spawn(move || {
             let target = target;
-            let result = check_for_updates(CURRENT_VERSION);
+            let result = match std::env::current_exe() {
+                Ok(exe) => {
+                    let out_dir = app_data_dir();
+                    let _ = std::fs::create_dir_all(&out_dir);
+                    let out_path = out_dir.join("update-check.tmp");
+                    let _ = std::fs::remove_file(&out_path);
+                    let arg_str = join3("--update-check-worker \"", &out_path.to_string_lossy(), "\"");
+                    let res = match spawn_exe_with_args(&exe, &arg_str, Some(35_000)) {
+                        Ok(0) => match std::fs::read_to_string(&out_path) {
+                            Ok(txt) => decode_update_check_result(&txt).unwrap_or_else(|| {
+                                UpdateCheckResult::Error(
+                                    "Update worker returned unreadable result".to_string(),
+                                )
+                            }),
+                            Err(e) => {
+                                UpdateCheckResult::Error(format!("Update result read failed: {e}"))
+                            }
+                        },
+                        Ok(code) => UpdateCheckResult::Error(format!("Update worker exited ({code})")),
+                        Err(e) => UpdateCheckResult::Error(e),
+                    };
+                    let _ = std::fs::remove_file(&out_path);
+                    res
+                }
+                Err(e) => UpdateCheckResult::Error(format!("current_exe failed: {e}")),
+            };
             let boxed = Box::into_raw(Box::new(UpdateOutcome::Checked { quiet, result }));
             unsafe {
-                let _ = PostMessageW(Some(target.0), WM_VOLT_UPDATE_RESULT, WPARAM(0), LPARAM(boxed as isize));
+                let _ = PostMessageW(
+                    Some(target.0),
+                    WM_VOLT_UPDATE_RESULT,
+                    WPARAM(0),
+                    LPARAM(boxed as isize),
+                );
             }
         });
     }
@@ -789,9 +968,9 @@ impl HostAppState {
         let zh = self.cfg.locale == Locale::ZhCn;
         self.flyout.set_update_state(
             Some(if zh {
-                format!("正在下载并校验 v{}...", info.version)
+                join3("正在下载并校验 v", &info.version, "...")
             } else {
-                format!("Downloading & verifying v{}...", info.version)
+                join3("Downloading & verifying v", &info.version, "...")
             }),
             None,
             true,
@@ -873,6 +1052,7 @@ unsafe extern "system" fn host_wnd_proc(
             .re_register_on_explorer_restart(&st.devices, &st.cfg, st.taskbar_dpi);
         if let Ok(rebuilt_bar) = TaskbarBarWindow::create(hwnd, &st.cfg, &st.devices) {
             st.taskbar_bar = rebuilt_bar;
+            st.sync_idle_timer_pause();
         } else {
             st.taskbar_bar.sync(&st.cfg, &st.devices);
         }
@@ -880,6 +1060,14 @@ unsafe extern "system" fn host_wnd_proc(
     }
 
     match msg {
+        WM_VOLT_FOREGROUND_CHANGED => {
+            FOREGROUND_NOTIFY_PENDING.store(false, Ordering::Release);
+            st.taskbar_bar.on_foreground_changed();
+            if let Some(w) = &mut st.widget {
+                w.on_foreground_changed();
+            }
+            LRESULT(0)
+        }
         WM_VOLT_SNAPSHOT_READY => {
             let (devices, dnd, rates, anchors, events) = {
                 let mut g = st.shared.lock().unwrap();
@@ -942,9 +1130,9 @@ unsafe extern "system" fn host_wnd_proc(
                 st.pending_update_balloon = false;
                 let zh = st.cfg.locale == Locale::ZhCn;
                 let title = if zh {
-                    format!("Volti 有新版本 v{}", info.version)
+                    join2("Volti 有新版本 v", &info.version)
                 } else {
-                    format!("Volti Update v{}", info.version)
+                    join2("Volti Update v", &info.version)
                 };
                 let body = if zh {
                     "点击此处查看更新内容并确认自动升级".to_string()
@@ -975,9 +1163,9 @@ unsafe extern "system" fn host_wnd_proc(
                             }
                             if !quiet {
                                 let msg = if zh {
-                                    format!("当前已为最新版 (v{latest})")
+                                    join3("当前已为最新版 (v", &latest, ")")
                                 } else {
-                                    format!("Up to date (v{latest})")
+                                    join3("Up to date (v", &latest, ")")
                                 };
                                 st.flyout.set_update_state(Some(msg), None, false);
                             } else {
@@ -997,18 +1185,18 @@ unsafe extern "system" fn host_wnd_proc(
                             let msg = if quiet {
                                 None
                             } else if zh {
-                                Some(format!("发现新版本 v{ver}，点击按钮即可升级"))
+                                Some(join3("发现新版本 v", &ver, "，点击按钮即可升级"))
                             } else {
-                                Some(format!("Update v{ver} ready to install"))
+                                Some(join3("Update v", &ver, " ready to install"))
                             };
                             st.flyout.set_update_state(msg, Some(info), false);
                             st.flyout.set_update_banner_dismissed(is_skipped);
                             if !is_skipped && quiet && st.cfg.notifications_enabled {
                                 if st.dnd_state == DndState::Inactive {
                                     let title = if zh {
-                                        format!("Volti 有新版本 v{ver}")
+                                        join2("Volti 有新版本 v", &ver)
                                     } else {
-                                        format!("Volti Update v{ver}")
+                                        join2("Volti Update v", &ver)
                                     };
                                     let body = if zh {
                                         "点击查看更新内容并确认自动升级"
@@ -1024,9 +1212,9 @@ unsafe extern "system" fn host_wnd_proc(
                         UpdateCheckResult::Error(err) => {
                             if !quiet {
                                 let msg = if zh {
-                                    format!("检查更新失败: {err}")
+                                    join2("检查更新失败: ", &err)
                                 } else {
-                                    format!("Update check failed: {err}")
+                                    join2("Update check failed: ", &err)
                                 };
                                 st.flyout.set_update_state(Some(msg), None, false);
                             } else {
@@ -1043,9 +1231,9 @@ unsafe extern "system" fn host_wnd_proc(
                         }
                         Err(err) => {
                             let msg = if zh {
-                                format!("升级失败: {err}")
+                                join2("升级失败: ", &err)
                             } else {
-                                format!("Update failed: {err}")
+                                join2("Update failed: ", &err)
                             };
                             st.flyout.set_update_state(Some(msg), None, false);
                         }
@@ -1215,6 +1403,13 @@ unsafe extern "system" fn host_wnd_proc(
                     };
                     st.sync_all_views(hwnd);
                 }
+                MCMD_SET_WIDGET_STYLE => {
+                    let idx = lparam.0 as usize;
+                    if let Some(&style) = DESKTOP_WIDGET_STYLES.get(idx) {
+                        st.cfg.widget_style = style;
+                        st.sync_all_views(hwnd);
+                    }
+                }
                 MCMD_EXIT => {
                     st.tray.remove();
                     unsafe {
@@ -1280,12 +1475,15 @@ unsafe extern "system" fn host_wnd_proc(
                     st.refresh_if_stale();
                     st.flyout.show_at_anchor(false, st.taskbar_bar.anchor_x_center());
                 }
-                WCMD_STYLE_CHANGED => {
-                    let idx = lparam.0 as usize;
-                    if idx < WidgetStyle::ALL.len() {
-                        st.cfg.widget_style = WidgetStyle::ALL[idx];
-                        st.sync_all_views(hwnd);
-                    }
+                WCMD_SHOW_MENU => {
+                    st.taskbar_bar.hide_hover_tip();
+                    st.flyout.hide();
+                    let raw = lparam.0 as usize;
+                    let pt = POINT {
+                        x: (raw & 0xFFFF) as i16 as i32,
+                        y: ((raw >> 16) & 0xFFFF) as i16 as i32,
+                    };
+                    st.show_widget_context_menu(hwnd, pt);
                 }
                 WCMD_POS_CHANGED => {
                     let raw = lparam.0 as usize;
@@ -1293,9 +1491,13 @@ unsafe extern "system" fn host_wnd_proc(
                     st.cfg.widget_y = ((raw >> 16) & 0xFFFF) as i16 as i32;
                     let _ = st.cfg.save_default();
                 }
-                WCMD_DISABLE_WIDGET => {
-                    st.cfg.widget_enabled = false;
-                    st.sync_all_views(hwnd);
+                WCMD_TRIM_WS => {
+                    if !st.flyout.is_visible() && !st.menu.as_ref().is_some_and(|m| m.is_visible())
+                    {
+                        unsafe {
+                            let _ = K32EmptyWorkingSet(GetCurrentProcess());
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -1330,12 +1532,18 @@ unsafe extern "system" fn host_wnd_proc(
                     let disp_state = pbs.Data[0];
                     let off = disp_state == 0;
                     let mut woke = false;
+                    let mut disp_changed = false;
                     if let Ok(mut g) = st.shared.lock() {
                         woke = g.display_is_off && !off;
+                        disp_changed = st.display_is_off != off;
                         g.display_is_off = off;
                         if woke {
                             g.manual_refresh = true;
                         }
+                    }
+                    if disp_changed {
+                        st.display_is_off = off;
+                        st.sync_idle_timer_pause();
                     }
                     if woke && !st.wake_event.is_invalid() {
                         unsafe {
@@ -1363,6 +1571,7 @@ unsafe extern "system" fn host_wnd_proc(
                     if let Ok(mut g) = st.shared.lock() {
                         g.user_is_idle = idle_now;
                     }
+                    st.sync_idle_timer_pause();
                     unsafe {
                         if idle_now {
                             let _ = KillTimer(Some(hwnd), TIMER_WAKE_FROM_IDLE);

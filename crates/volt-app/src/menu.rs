@@ -2,6 +2,9 @@
 //! Shares exact theme tokens, Transient Acrylic blur, rounded corners, geometric glyphs, and zero idle memory.
 
 use crate::taskbar_bar::TASKBAR_BAR_STYLES;
+use crate::widget::{
+    DESKTOP_WIDGET_STYLES, desktop_widget_style_label, effective_desktop_widget_style,
+};
 use volt_core::AppConfig;
 use volt_model::{BackdropMode, Color, FlyoutMode, Locale, PointF, RectF, WidgetStyle};
 use volt_ui::ThemeTokens;
@@ -56,6 +59,7 @@ pub const MCMD_SET_BACKDROP: usize = 22;
 #[allow(dead_code)]
 pub const MCMD_SET_THEME: usize = 23;
 pub const MCMD_SET_FLYOUT_MODE: usize = 24;
+pub const MCMD_SET_WIDGET_STYLE: usize = 25;
 
 const MENU_W_DIP: f32 = 218.0;
 const ITEM_H_DIP: f32 = 30.0;
@@ -150,7 +154,7 @@ impl FluentMenuWindow {
             let real_dpi = unsafe { GetDpiForWindow(hwnd) as f32 };
             stack.levels[level_idx].hwnd = hwnd;
             stack.levels[level_idx].dpi = if real_dpi > 0.0 { real_dpi } else { dpi };
-            apply_window_chrome(hwnd, theme.is_dark, BackdropMode::Acrylic);
+            apply_window_chrome(hwnd, theme.is_dark, cfg.backdrop);
             stack.bindings.push(binding);
         }
 
@@ -158,9 +162,24 @@ impl FluentMenuWindow {
     }
 
     pub fn show_at(&mut self, cfg: &AppConfig, cursor_pt: POINT) {
+        let items = build_items(cfg);
+        self.show_items_at(cfg, cursor_pt, items);
+    }
+
+    pub fn show_widget_menu_at(&mut self, cfg: &AppConfig, cursor_pt: POINT) {
+        let items = build_widget_items(cfg);
+        self.show_items_at(cfg, cursor_pt, items);
+    }
+
+    fn show_items_at(&mut self, cfg: &AppConfig, cursor_pt: POINT, root_items: Vec<MenuItem>) {
         self.stack.cfg = cfg.clone();
         self.stack.close_all();
-        let root_items = build_items(cfg);
+        let theme = ThemeTokens::resolve(cfg.theme_mode, None);
+        for lvl in &self.stack.levels {
+            if !lvl.hwnd.is_invalid() {
+                apply_window_chrome(lvl.hwnd, theme.is_dark, cfg.backdrop);
+            }
+        }
         self.stack.open_level_at(0, root_items, cursor_pt, None);
         unsafe {
             let _ = SetForegroundWindow(self.stack.levels[0].hwnd);
@@ -172,7 +191,7 @@ impl FluentMenuWindow {
         let theme = ThemeTokens::resolve(cfg.theme_mode, None);
         for lvl in &mut self.stack.levels {
             if !lvl.hwnd.is_invalid() {
-                apply_window_chrome(lvl.hwnd, theme.is_dark, BackdropMode::Acrylic);
+                apply_window_chrome(lvl.hwnd, theme.is_dark, cfg.backdrop);
                 if lvl.visible {
                     unsafe {
                         let _ = InvalidateRect(Some(lvl.hwnd), None, false);
@@ -620,6 +639,46 @@ fn build_items(cfg: &AppConfig) -> Vec<MenuItem> {
             None,
         ),
     ]
+}
+
+fn build_widget_items(cfg: &AppConfig) -> Vec<MenuItem> {
+    let zh = cfg.locale == Locale::ZhCn;
+    let active_style = effective_desktop_widget_style(cfg.widget_style);
+    let mut items = Vec::with_capacity(DESKTOP_WIDGET_STYLES.len() + 6);
+
+    for (idx, &st) in DESKTOP_WIDGET_STYLES.iter().enumerate() {
+        items.push(leaf(
+            MCMD_SET_WIDGET_STYLE,
+            idx,
+            desktop_widget_style_label(st, cfg.locale),
+            Some(active_style == st),
+            None,
+        ));
+    }
+    items.push(sep());
+    items.push(leaf(
+        MCMD_OPEN_FLYOUT,
+        0,
+        if zh { "打开电量面板" } else { "Open Battery Flyout" },
+        None,
+        Some(GlyphKind::BatteryMini),
+    ));
+    items.push(leaf(
+        MCMD_OPEN_SETTINGS,
+        0,
+        if zh { "系统设置..." } else { "Settings..." },
+        None,
+        Some(GlyphKind::Settings),
+    ));
+    items.push(sep());
+    items.push(leaf(
+        MCMD_TOGGLE_WIDGET,
+        0,
+        if zh { "隐藏桌面浮窗" } else { "Hide Desktop Widget" },
+        None,
+        None,
+    ));
+    items
 }
 
 fn calc_menu_dip_height(items: &[MenuItem]) -> f32 {

@@ -8,16 +8,16 @@ use volt_model::{
     PowerState, RectF, ThemeMode, WidgetStyle,
 };
 use volt_ui::controls::draw_device_outline_icon;
-use volt_ui::dwm::{apply_window_chrome, is_window_cloaked};
+use volt_ui::dwm::{apply_window_chrome, disable_window_transitions, is_window_cloaked};
 use volt_ui::icons::{GlyphKind, draw_glyph};
 use volt_ui::pixel::{dip_to_px, dpi_scale};
 use volt_ui::theme::detect_taskbar_dark_mode;
 use volt_ui::typography::{HAlign, TextStyle, VAlign};
-use volt_ui::widgets::draw_widget_style;
+use volt_ui::widgets::{draw_widget_style, estimated_bar_dip_width};
 use volt_ui::{D2dCanvas, ThemeTokens};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, GetMonitorInfoW, HDC, InvalidateRect, MONITOR_DEFAULTTONULL,
+    BeginPaint, EndPaint, GetMonitorInfoW, HDC, HMONITOR, InvalidateRect, MONITOR_DEFAULTTONULL,
     MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -29,13 +29,13 @@ use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotific
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW,
     FindWindowW, GWL_EXSTYLE, GW_HWNDPREV, GWLP_USERDATA, GetClassNameW, GetCursorPos,
-    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IDC_ARROW,
-    IsIconic, IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE, PostMessageW,
-    RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CREATE, WM_DESTROY, WM_ERASEBKGND,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
-    WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    GetForegroundWindow, GetLayeredWindowAttributes, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    HWND_TOPMOST, IDC_ARROW, IsIconic, IsWindowVisible, KillTimer, LWA_ALPHA, LoadCursorW,
+    MA_NOACTIVATE, PostMessageW, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CREATE,
+    WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::w;
 
@@ -43,6 +43,7 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_DOCK_SYNC: usize = 1;
 const TIMER_HOVER_TIP: usize = 2;
 const TIMER_TRIM_WS: usize = 3;
+const DOCK_SYNC_MS: u32 = 2000;
 
 pub const WM_VOLT_BAR_CMD: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 30;
 pub const BCMD_TOGGLE_FLYOUT: usize = 1;
@@ -84,6 +85,11 @@ struct BarState {
     last_h: i32,
     last_dpi: f32,
     last_render_sig: u64,
+    last_fg: HWND,
+    last_tray_prev: HWND,
+    last_tray_rc: RECT,
+    last_occluded: bool,
+    sync_paused: bool,
 }
 
 impl TaskbarBarWindow {
@@ -114,6 +120,11 @@ impl TaskbarBarWindow {
             last_h: 0,
             last_dpi: unsafe { GetDpiForSystem() as f32 }.max(96.0),
             last_render_sig: 0,
+            last_fg: HWND::default(),
+            last_tray_prev: HWND::default(),
+            last_tray_rc: RECT::default(),
+            last_occluded: false,
+            sync_paused: false,
         });
 
         let owner_tray = unsafe {
@@ -141,9 +152,10 @@ impl TaskbarBarWindow {
         };
         state.bar_hwnd = hwnd;
         crate::disable_window_ime(hwnd);
+        disable_window_transitions(hwnd);
 
         unsafe {
-            let _ = SetTimer(Some(hwnd), TIMER_DOCK_SYNC, 400, None);
+            let _ = SetTimer(Some(hwnd), TIMER_DOCK_SYNC, DOCK_SYNC_MS, None);
         }
 
         let mut bar = Self { hwnd, state };
@@ -172,6 +184,27 @@ impl TaskbarBarWindow {
 
     pub fn hide_hover_tip(&mut self) {
         self.state.hide_tip(self.hwnd);
+    }
+
+    pub fn on_foreground_changed(&mut self) {
+        self.state.update_layout_and_render(self.hwnd, false);
+    }
+
+    pub fn set_sync_paused(&mut self, paused: bool) {
+        if paused == self.state.sync_paused || self.hwnd.is_invalid() {
+            return;
+        }
+        self.state.sync_paused = paused;
+        unsafe {
+            if paused {
+                let _ = KillTimer(Some(self.hwnd), TIMER_DOCK_SYNC);
+            } else {
+                let _ = SetTimer(Some(self.hwnd), TIMER_DOCK_SYNC, DOCK_SYNC_MS, None);
+            }
+        }
+        if !paused {
+            self.state.update_layout_and_render(self.hwnd, false);
+        }
     }
 
     pub fn anchor_x_center(&self) -> Option<i32> {
@@ -246,6 +279,26 @@ impl BarState {
     }
 
     fn update_layout_and_render(&mut self, hwnd: HWND, force_repaint: bool) -> bool {
+        if !force_repaint && self.visible && self.cfg.taskbar_bar_enabled && !self.last_occluded {
+            unsafe {
+                if let Ok(shell_tray) = FindWindowW(w!("Shell_TrayWnd"), None)
+                    && !shell_tray.is_invalid()
+                    && IsWindowVisible(shell_tray).as_bool()
+                {
+                    let mut tray_rc = RECT::default();
+                    let fg = GetForegroundWindow();
+                    let tray_prev = GetWindow(shell_tray, GW_HWNDPREV).unwrap_or_default();
+                    if GetWindowRect(shell_tray, &mut tray_rc).is_ok()
+                        && tray_rc == self.last_tray_rc
+                        && fg == self.last_fg
+                        && tray_prev == self.last_tray_prev
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
         let Some((shell_tray, x_px, y_px, w_px, h_px, dpi)) = self.compute_dock_geometry(hwnd)
         else {
             self.hide_tip(hwnd);
@@ -265,12 +318,14 @@ impl BarState {
             || h_px != self.last_h
             || (dpi - self.last_dpi).abs() > 0.5;
 
-        if !force_repaint && !geom_changed && self.visible {
+        if !force_repaint && !geom_changed && self.last_w > 0 {
             unsafe {
-                if !IsWindowVisible(hwnd).as_bool() {
+                if !self.visible || !IsWindowVisible(hwnd).as_bool() {
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    self.visible = true;
                 }
-                place_immediately_above_tray(hwnd, shell_tray);
+                ensure_above_tray(hwnd, shell_tray);
+                self.last_tray_prev = GetWindow(shell_tray, GW_HWNDPREV).unwrap_or_default();
             }
             return true;
         }
@@ -338,7 +393,8 @@ impl BarState {
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                     self.visible = true;
                 }
-                place_immediately_above_tray(hwnd, shell_tray);
+                ensure_above_tray(hwnd, shell_tray);
+                self.last_tray_prev = GetWindow(shell_tray, GW_HWNDPREV).unwrap_or_default();
             }
             schedule_ws_trim(hwnd);
         }
@@ -392,6 +448,7 @@ impl BarState {
             .ok()?
         };
         crate::disable_window_ime(hwnd);
+        disable_window_transitions(hwnd);
         let theme = ThemeTokens::resolve(self.cfg.theme_mode, None);
         apply_window_chrome(hwnd, theme.is_dark, self.cfg.backdrop);
         self.tip_chrome_key = Some((theme.is_dark, self.cfg.backdrop));
@@ -509,14 +566,16 @@ impl BarState {
         schedule_ws_trim(self.bar_hwnd);
     }
 
-    fn compute_dock_geometry(&self, self_hwnd: HWND) -> Option<(HWND, i32, i32, i32, i32, f32)> {
+    fn compute_dock_geometry(&mut self, self_hwnd: HWND) -> Option<(HWND, i32, i32, i32, i32, f32)> {
         if !self.cfg.taskbar_bar_enabled {
+            self.last_occluded = false;
             return None;
         }
 
         unsafe {
             let shell_tray = FindWindowW(w!("Shell_TrayWnd"), None).ok()?;
             if shell_tray.is_invalid() || !IsWindowVisible(shell_tray).as_bool() {
+                self.last_occluded = false;
                 return None;
             }
             let notify_tray =
@@ -532,6 +591,9 @@ impl BarState {
             {
                 return None;
             }
+            self.last_tray_rc = tray_rc;
+            self.last_fg = GetForegroundWindow();
+            self.last_tray_prev = GetWindow(shell_tray, GW_HWNDPREV).unwrap_or_default();
 
             let mon = MonitorFromWindow(shell_tray, MONITOR_DEFAULTTOPRIMARY);
             let mut mi = MONITORINFO {
@@ -543,7 +605,7 @@ impl BarState {
             }
             let mon_rc = mi.rcMonitor;
 
-            if is_taskbar_occluded(
+            let occluded = is_taskbar_occluded(
                 shell_tray,
                 self_hwnd,
                 self.tip_hwnd,
@@ -551,7 +613,9 @@ impl BarState {
                 mon,
                 mon_rc,
                 tray_rc,
-            ) {
+            );
+            self.last_occluded = occluded;
+            if occluded {
                 return None;
             }
 
@@ -566,21 +630,15 @@ impl BarState {
             }
 
             let dpi = (GetDpiForWindow(shell_tray) as f32).max(96.0);
-            let visible_count = self
-                .devices
-                .iter()
-                .filter(|d| d.show_in_widget)
-                .take(4)
-                .count();
             let style = effective_bar_style(self.cfg.taskbar_bar_style);
-            let w_dip = if visible_count == 0 {
-                56.0
+            let w_dip = if self.devices.iter().any(|d| d.show_in_widget) {
+                estimated_bar_dip_width(style, &self.devices)
             } else {
-                desired_bar_dip_width(style, visible_count)
+                56.0
             };
-            let w_px = dip_to_px(w_dip, dpi).min((notify_rc.left - tray_rc.left - 16).max(32));
+            let w_px = dip_to_px(w_dip, dpi).min((notify_rc.left - tray_rc.left - 12).max(32));
             let h_px = (tray_h - dip_to_px(8.0, dpi)).max(dip_to_px(36.0, dpi));
-            let x_px = notify_rc.left - w_px - dip_to_px(4.0, dpi);
+            let x_px = notify_rc.left - w_px - dip_to_px(2.0, dpi);
             let y_px = tray_rc.top + (tray_h - h_px) / 2;
 
             Some((shell_tray, x_px, y_px, w_px, h_px, dpi))
@@ -588,22 +646,27 @@ impl BarState {
     }
 }
 
-/// Anchors `hwnd` directly above `shell_tray` in Z-order rather than cutting to the very top of
-/// the topmost band, so Start Menu, Search, Game Bar, and fullscreen overlays remain above us.
-unsafe fn place_immediately_above_tray(hwnd: HWND, shell_tray: HWND) {
-    let above = unsafe { GetWindow(shell_tray, GW_HWNDPREV) }.unwrap_or_default();
-    if above == hwnd {
-        return;
+/// Ensures `hwnd` remains strictly above `shell_tray` in Z-order.
+/// Only re-promotes via `HWND_TOPMOST` when `hwnd` actually fell behind `shell_tray` (e.g. after
+/// fullscreen exit), avoiding constant Z-order fighting while letting Start/Search stay on top.
+unsafe fn ensure_above_tray(hwnd: HWND, shell_tray: HWND) {
+    let mut cur = shell_tray;
+    for _ in 0..64 {
+        let Ok(prev) = (unsafe { GetWindow(cur, GW_HWNDPREV) }) else {
+            break;
+        };
+        if prev.is_invalid() || prev == cur {
+            break;
+        }
+        if prev == hwnd {
+            return;
+        }
+        cur = prev;
     }
-    let insert_after = if !above.is_invalid() {
-        above
-    } else {
-        HWND_TOPMOST
-    };
     unsafe {
         let _ = SetWindowPos(
             hwnd,
-            Some(insert_after),
+            Some(HWND_TOPMOST),
             0,
             0,
             0,
@@ -613,57 +676,109 @@ unsafe fn place_immediately_above_tray(hwnd: HWND, shell_tray: HWND) {
     }
 }
 
-unsafe fn is_fullscreen_window_on_monitor(
-    w: HWND,
-    self_hwnd: HWND,
-    tip_hwnd: HWND,
-    host_hwnd: HWND,
-    mon_rc: RECT,
-) -> bool {
+fn utf16_eq_ascii(slice: &[u16], ascii: &[u8]) -> bool {
+    slice.len() == ascii.len()
+        && slice
+            .iter()
+            .zip(ascii.iter())
+            .all(|(&u, &b)| u == u16::from(b))
+}
+
+unsafe fn is_fullscreen_window_on_monitor(w: HWND, skip_hwnds: &[HWND], mon_rc: RECT) -> bool {
     if w.is_invalid()
-        || w == self_hwnd
-        || w == tip_hwnd
-        || w == host_hwnd
+        || skip_hwnds.contains(&w)
         || !unsafe { IsWindowVisible(w).as_bool() }
         || unsafe { IsIconic(w).as_bool() }
-        || is_window_cloaked(w)
+    {
+        return false;
+    }
+
+    // Reject non-fullscreen windows via cheap rect check before any DWM RPC or class lookup.
+    let mut w_rc = RECT::default();
+    if unsafe { GetWindowRect(w, &mut w_rc) }.is_err() {
+        return false;
+    }
+    if !(w_rc.left <= mon_rc.left + 2
+        && w_rc.top <= mon_rc.top + 2
+        && w_rc.right >= mon_rc.right - 2
+        && w_rc.bottom >= mon_rc.bottom - 2)
     {
         return false;
     }
 
     let ex_style = unsafe { GetWindowLongPtrW(w, GWL_EXSTYLE) } as u32;
-    if (ex_style & WS_EX_LAYERED.0) != 0 && (ex_style & WS_EX_TRANSPARENT.0) != 0 {
-        return false;
+    if (ex_style & WS_EX_LAYERED.0) != 0 {
+        if (ex_style & WS_EX_TRANSPARENT.0) != 0 {
+            return false;
+        }
+        let mut alpha: u8 = 255;
+        let mut flags = windows::Win32::UI::WindowsAndMessaging::LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+        if unsafe { GetLayeredWindowAttributes(w, None, Some(&mut alpha), Some(&mut flags)) }
+            .is_ok()
+            && flags.contains(LWA_ALPHA)
+            && alpha == 0
+        {
+            return false;
+        }
     }
 
     let mut cls = [0u16; 64];
     let n = unsafe { GetClassNameW(w, &mut cls) } as usize;
     if n > 0 {
-        let name = String::from_utf16_lossy(&cls[..n]);
-        if matches!(
-            name.as_str(),
-            "Progman"
-                | "WorkerW"
-                | "Shell_TrayWnd"
-                | "Shell_SecondaryTrayWnd"
-                | "VoltiQuickFlyoutWindow"
-                | "VoltiFluentMenuWindow"
-                | "VoltiFloatingWidgetWindow"
-                | "VoltiTaskbarBarWindow"
-                | "VoltiTaskbarTipWindow"
-        ) {
+        let s = &cls[..n];
+        if utf16_eq_ascii(s, b"Progman")
+            || utf16_eq_ascii(s, b"WorkerW")
+            || utf16_eq_ascii(s, b"Shell_TrayWnd")
+            || utf16_eq_ascii(s, b"Shell_SecondaryTrayWnd")
+            || utf16_eq_ascii(s, b"VoltiQuickFlyoutWindow")
+            || utf16_eq_ascii(s, b"VoltiFluentMenuWindow")
+            || utf16_eq_ascii(s, b"VoltiFloatingWidgetWindow")
+            || utf16_eq_ascii(s, b"VoltiTaskbarBarWindow")
+            || utf16_eq_ascii(s, b"VoltiTaskbarTipWindow")
+        {
             return false;
         }
     }
 
-    let mut w_rc = RECT::default();
-    if unsafe { GetWindowRect(w, &mut w_rc) }.is_err() {
-        return false;
+    !is_window_cloaked(w)
+}
+
+/// Checks whether a monitor is currently covered by an exclusive D3D or monitor-spanning fullscreen window.
+pub(crate) unsafe fn is_monitor_fullscreen_occluded(
+    mon: HMONITOR,
+    mon_rc: RECT,
+    shell_tray_opt: Option<HWND>,
+    skip_hwnds: &[HWND],
+) -> bool {
+    let fg = unsafe { GetForegroundWindow() };
+
+    if let Ok(QUNS_RUNNING_D3D_FULL_SCREEN) = unsafe { SHQueryUserNotificationState() }
+        && !fg.is_invalid()
+        && unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) } == mon
+    {
+        return true;
     }
-    w_rc.left <= mon_rc.left + 2
-        && w_rc.top <= mon_rc.top + 2
-        && w_rc.right >= mon_rc.right - 2
-        && w_rc.bottom >= mon_rc.bottom - 2
+
+    if let Some(shell_tray) = shell_tray_opt {
+        let mut cur = shell_tray;
+        for _ in 0..64 {
+            let Ok(prev) = (unsafe { GetWindow(cur, GW_HWNDPREV) }) else {
+                break;
+            };
+            if prev.is_invalid() || prev == cur {
+                break;
+            }
+            if unsafe { is_fullscreen_window_on_monitor(prev, skip_hwnds, mon_rc) } {
+                return true;
+            }
+            cur = prev;
+        }
+    }
+
+    !fg.is_invalid()
+        && shell_tray_opt != Some(fg)
+        && unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) } == mon
+        && unsafe { is_fullscreen_window_on_monitor(fg, skip_hwnds, mon_rc) }
 }
 
 unsafe fn is_taskbar_occluded(
@@ -671,7 +786,7 @@ unsafe fn is_taskbar_occluded(
     self_hwnd: HWND,
     tip_hwnd: HWND,
     host_hwnd: HWND,
-    mon: windows::Win32::Graphics::Gdi::HMONITOR,
+    mon: HMONITOR,
     mon_rc: RECT,
     tray_rc: RECT,
 ) -> bool {
@@ -682,41 +797,14 @@ unsafe fn is_taskbar_occluded(
         return true;
     }
 
-    let fg = unsafe { GetForegroundWindow() };
-
-    // 2. Exclusive / borderless D3D fullscreen reported by Windows shell on this monitor.
-    if let Ok(QUNS_RUNNING_D3D_FULL_SCREEN) = unsafe { SHQueryUserNotificationState() }
-        && !fg.is_invalid()
-        && unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) } == mon
-    {
-        return true;
+    unsafe {
+        is_monitor_fullscreen_occluded(
+            mon,
+            mon_rc,
+            Some(shell_tray),
+            &[self_hwnd, tip_hwnd, host_hwnd],
+        )
     }
-
-    // 3. Walk windows stacked above Shell_TrayWnd in Z-order (up to 64 hops).
-    let mut cur = shell_tray;
-    for _ in 0..64 {
-        let Ok(prev) = (unsafe { GetWindow(cur, GW_HWNDPREV) }) else {
-            break;
-        };
-        if prev.is_invalid() || prev == cur {
-            break;
-        }
-        if unsafe { is_fullscreen_window_on_monitor(prev, self_hwnd, tip_hwnd, host_hwnd, mon_rc) } {
-            return true;
-        }
-        cur = prev;
-    }
-
-    // 4. Foreground fallback when a fullscreen window covers the tray's monitor.
-    if !fg.is_invalid()
-        && fg != shell_tray
-        && unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) } == mon
-        && unsafe { is_fullscreen_window_on_monitor(fg, self_hwnd, tip_hwnd, host_hwnd, mon_rc) }
-    {
-        return true;
-    }
-
-    false
 }
 
 fn effective_bar_style(style: WidgetStyle) -> WidgetStyle {
@@ -728,19 +816,6 @@ fn effective_bar_style(style: WidgetStyle) -> WidgetStyle {
         | WidgetStyle::Numeric => style,
         _ => WidgetStyle::Inline,
     }
-}
-
-fn desired_bar_dip_width(style: WidgetStyle, count: usize) -> f32 {
-    let n = count.clamp(1, 4) as f32;
-    let body = match style {
-        WidgetStyle::Inline => n * 70.0 + (n - 1.0) * 12.0,
-        WidgetStyle::Fill => n * 28.0 + (n - 1.0) * 14.0,
-        WidgetStyle::Ring => n * 30.0 + (n - 1.0) * 12.0,
-        WidgetStyle::Array => n * 34.0 + (n - 1.0) * 8.0 + 12.0,
-        WidgetStyle::Numeric => n * 48.0 + (n - 1.0) * 10.0,
-        _ => n * 70.0 + (n - 1.0) * 12.0,
-    };
-    body + 18.0
 }
 
 fn draw_empty_bar(c: &D2dCanvas, theme: &ThemeTokens, bounds: RectF) {

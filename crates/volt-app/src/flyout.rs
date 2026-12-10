@@ -6,12 +6,13 @@
 //! - Lazy `Option<D2dCanvas>` dropped 1.2s after hide + `K32EmptyWorkingSet` for `< 5 MB` idle footprint
 
 use crate::taskbar_bar::TASKBAR_BAR_STYLES;
+use crate::widget::{DESKTOP_WIDGET_STYLES, effective_desktop_widget_style};
 use std::time::Instant;
 use volt_core::config::normalize_tray_scale;
 use volt_core::{AppConfig, CURRENT_VERSION, UpdateInfo};
 use volt_model::{
     BackdropMode, Color, ControlState, DeviceKind, DeviceSnapshot, DndState, FlyoutMode, Locale,
-    PointF, RectF, RefreshPolicy, ThemeMode, TrayIconStyle, WidgetStyle,
+    PointF, RectF, RefreshPolicy, ThemeMode, TrayIconStyle,
 };
 use volt_ui::D2dCanvas;
 use volt_ui::ThemeTokens;
@@ -99,7 +100,6 @@ const ID_SET_TRAY_BASE: u32 = 310;
 const ID_SET_THEME_BASE: u32 = 320;
 const ID_SET_BACKDROP_BASE: u32 = 330;
 const ID_SET_WIDGET_TOGGLE: u32 = 340;
-const ID_SET_WIDGET_STYLE_CYCLE: u32 = 341;
 const ID_SET_ANIM_TOGGLE: u32 = 342;
 const ID_SET_DND_TOGGLE: u32 = 343;
 const ID_SET_PAUSE_OFF_TOGGLE: u32 = 344;
@@ -113,6 +113,7 @@ const ID_SET_UNHIDE_ALL: u32 = 370;
 const ID_SET_CHECK_UPDATE: u32 = 371;
 const ID_SET_BAR_STYLE_BASE: u32 = 380;
 const ID_SET_UPDATE_SCHED_BASE: u32 = 390;
+const ID_SET_WIDGET_STYLE_BASE: u32 = 395;
 
 const ID_UPD_BANNER_APPLY: u32 = 400;
 const ID_UPD_BANNER_LATER: u32 = 401;
@@ -693,8 +694,8 @@ impl FlyoutState {
                 let body_h = match self.settings_tab {
                     // Card1 (166) + Gap (12) + Card2 (166)
                     SettingsTab::Appearance => 166.0 + 12.0 + 166.0,
-                    // Card1 (144) + Gap (12) + Card2 (124)
-                    SettingsTab::Widgets => 144.0 + 12.0 + 124.0,
+                    // Card1 (144) + Gap (12) + Card2 (144)
+                    SettingsTab::Widgets => 144.0 + 12.0 + 144.0,
                     SettingsTab::General => {
                         let has_hidden = self.cfg.devices.values().any(|p| p.hidden);
                         let card2_h = if has_hidden { 204.0 } else { 166.0 };
@@ -1250,13 +1251,13 @@ impl FlyoutState {
         } else if id == ID_SET_WIDGET_TOGGLE {
             self.cfg.widget_enabled = !self.cfg.widget_enabled;
             self.notify_config_changed(hwnd);
-        } else if id == ID_SET_WIDGET_STYLE_CYCLE {
-            let cur = WidgetStyle::ALL
-                .iter()
-                .position(|&s| s == self.cfg.widget_style)
-                .unwrap_or(0);
-            self.cfg.widget_style = WidgetStyle::ALL[(cur + 1) % WidgetStyle::ALL.len()];
-            self.notify_config_changed(hwnd);
+        } else if (ID_SET_WIDGET_STYLE_BASE..ID_SET_WIDGET_STYLE_BASE + 4).contains(&id) {
+            if let Some(&style) =
+                DESKTOP_WIDGET_STYLES.get((id - ID_SET_WIDGET_STYLE_BASE) as usize)
+            {
+                self.cfg.widget_style = style;
+                self.notify_config_changed(hwnd);
+            }
         } else if id == ID_SET_MULTI_TRAY_TOGGLE {
             self.cfg.multi_tray_icons = !self.cfg.multi_tray_icons;
             self.notify_config_changed(hwnd);
@@ -2286,11 +2287,11 @@ fn draw_settings_body(
             );
             y += 144.0 + 12.0;
 
-            // Card 2: 桌面悬浮窗 (124 DIP)
+            // Card 2: 桌面悬浮窗 (144 DIP)
             draw_card_frame(
                 c,
                 y,
-                124.0,
+                144.0,
                 if zh { "桌面悬浮窗" } else { "DESKTOP WIDGET" },
             );
             draw_toggle_row(
@@ -2301,16 +2302,16 @@ fn draw_settings_body(
                 ID_SET_WIDGET_TOGGLE,
                 if zh { "启用桌面悬浮窗" } else { "Enable Desktop Widget" },
                 Some(if zh {
-                    "在桌面展示可自由拖动的独立电量卡片"
+                    "单层原生毛玻璃卡片，全屏自动隐藏"
                 } else {
-                    "Floating draggable battery card on desktop"
+                    "Single-layer Fluent card, hides on fullscreen"
                 }),
                 cfg.widget_enabled,
             );
             draw_divider(c, y + 76.0);
             c.draw_text(
                 if zh { "悬浮窗样式" } else { "Widget Style" },
-                RectF::new(sx, y + 76.0, sw - 160.0, 42.0),
+                RectF::new(sx, y + 81.0, sw, 18.0),
                 TextStyle::SettingLabel,
                 theme.text_primary,
                 HAlign::Left,
@@ -2318,15 +2319,26 @@ fn draw_settings_body(
                 false,
                 true,
             );
-            let cyc_r = RectF::new(sx + sw - 150.0, y + 83.0, 150.0, 28.0);
-            interaction.push(HitId(ID_SET_WIDGET_STYLE_CYCLE), NodeKind::Button, cyc_r, true, true);
-            draw_button(
+            let active_wstyle = effective_desktop_widget_style(cfg.widget_style);
+            let wstyle_idx = DESKTOP_WIDGET_STYLES
+                .iter()
+                .position(|&s| s == active_wstyle)
+                .unwrap_or(2);
+            draw_segmented_control(
                 c,
+                interaction,
                 theme,
                 dpi,
-                cyc_r,
-                cfg.widget_style.name(cfg.locale),
-                interaction.state_for(HitId(ID_SET_WIDGET_STYLE_CYCLE), true, false),
+                RectF::new(sx, y + 104.0, sw, 28.0),
+                if zh {
+                    &["极简条", "明细卡", "焦点卡", "四宫格"]
+                } else {
+                    &["Strip", "List", "Focus", "Grid"]
+                },
+                wstyle_idx,
+                ID_SET_WIDGET_STYLE_BASE,
+                true,
+                true,
             );
         }
         SettingsTab::General => {

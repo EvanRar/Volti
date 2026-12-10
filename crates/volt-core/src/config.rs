@@ -151,6 +151,59 @@ pub fn default_rules_path() -> PathBuf {
     app
 }
 
+fn push_kv_str(out: &mut String, key: &str, val: &str) {
+    out.push_str(key);
+    out.push('=');
+    out.push_str(val);
+    out.push_str("\r\n");
+}
+
+fn push_kv_bool(out: &mut String, key: &str, val: bool) {
+    push_kv_str(out, key, if val { "true" } else { "false" });
+}
+
+fn push_kv_u64(out: &mut String, key: &str, mut val: u64) {
+    out.push_str(key);
+    out.push('=');
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (val % 10) as u8;
+        val /= 10;
+        if val == 0 {
+            break;
+        }
+    }
+    if let Ok(s) = core::str::from_utf8(&buf[i..]) {
+        out.push_str(s);
+    }
+    out.push_str("\r\n");
+}
+
+fn push_kv_i32(out: &mut String, key: &str, val: i32) {
+    out.push_str(key);
+    out.push('=');
+    if val < 0 {
+        out.push('-');
+    }
+    let mut mag = val.unsigned_abs();
+    let mut buf = [0u8; 10];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (mag % 10) as u8;
+        mag /= 10;
+        if mag == 0 {
+            break;
+        }
+    }
+    if let Ok(s) = core::str::from_utf8(&buf[i..]) {
+        out.push_str(s);
+    }
+    out.push_str("\r\n");
+}
+
 impl AppConfig {
     pub fn load_default() -> Self {
         let path = default_config_path();
@@ -209,129 +262,136 @@ impl AppConfig {
     pub fn to_ini(&self) -> String {
         let mut out = String::with_capacity(512);
         out.push_str("[general]\r\n");
-        out.push_str(&format!("config_version={}\r\n", self.config_version));
-        out.push_str(&format!(
-            "theme={}\r\n",
+        push_kv_u64(&mut out, "config_version", u64::from(self.config_version));
+        push_kv_str(
+            &mut out,
+            "theme",
             match self.theme_mode {
                 ThemeMode::System => "system",
                 ThemeMode::Light => "light",
                 ThemeMode::Dark => "dark",
                 ThemeMode::HighContrast => "high_contrast",
-            }
-        ));
-        out.push_str(&format!(
-            "backdrop={}\r\n",
+            },
+        );
+        push_kv_str(
+            &mut out,
+            "backdrop",
             match self.backdrop {
                 BackdropMode::Mica => "mica",
                 BackdropMode::Acrylic => "acrylic",
                 BackdropMode::Solid | BackdropMode::AlphaGrid => "solid",
-            }
-        ));
-        out.push_str(&format!(
-            "locale={}\r\n",
+            },
+        );
+        push_kv_str(
+            &mut out,
+            "locale",
             match self.locale {
                 Locale::ZhCn => "zh_cn",
                 Locale::EnUs => "en_us",
-            }
-        ));
-        out.push_str(&format!(
-            "flyout_mode={}\r\n",
+            },
+        );
+        push_kv_str(
+            &mut out,
+            "flyout_mode",
             match self.flyout_mode {
                 FlyoutMode::Compact => "compact",
                 FlyoutMode::Detailed => "detailed",
-            }
-        ));
-        out.push_str(&format!(
-            "tray_style={}\r\n",
+            },
+        );
+        push_kv_str(
+            &mut out,
+            "tray_style",
             match self.tray_style {
                 TrayIconStyle::BrandMark => "brand",
                 TrayIconStyle::RingGlyph => "ring",
                 TrayIconStyle::FillSilhouette => "silhouette",
                 TrayIconStyle::NumericBar => "numeric",
-            }
-        ));
-        out.push_str(&format!(
-            "tray_icon_scale={}\r\n",
-            normalize_tray_scale(self.tray_icon_scale)
-        ));
-        out.push_str(&format!("multi_tray_icons={}\r\n", self.multi_tray_icons));
+            },
+        );
+        push_kv_u64(
+            &mut out,
+            "tray_icon_scale",
+            u64::from(normalize_tray_scale(self.tray_icon_scale)),
+        );
+        push_kv_bool(&mut out, "multi_tray_icons", self.multi_tray_icons);
         if let Some(pin) = &self.pinned_tray_device {
-            out.push_str(&format!("pinned_tray_device={pin}\r\n"));
+            push_kv_str(&mut out, "pinned_tray_device", pin);
         }
-        out.push_str(&format!("animations={}\r\n", self.animations_enabled));
-        out.push_str(&format!("smart_dnd={}\r\n", self.smart_dnd));
-        out.push_str(&format!("pause_on_display_off={}\r\n", self.pause_on_display_off));
-        out.push_str(&format!("notifications={}\r\n", self.notifications_enabled));
-        out.push_str(&format!(
-            "auto_check_updates={}\r\n",
-            self.update_check_interval_hours > 0
-        ));
-        out.push_str(&format!(
-            "update_check_interval_hours={}\r\n",
-            self.update_check_interval_hours
-        ));
+        push_kv_bool(&mut out, "animations", self.animations_enabled);
+        push_kv_bool(&mut out, "smart_dnd", self.smart_dnd);
+        push_kv_bool(&mut out, "pause_on_display_off", self.pause_on_display_off);
+        push_kv_bool(&mut out, "notifications", self.notifications_enabled);
+        push_kv_bool(
+            &mut out,
+            "auto_check_updates",
+            self.update_check_interval_hours > 0,
+        );
+        push_kv_u64(
+            &mut out,
+            "update_check_interval_hours",
+            u64::from(self.update_check_interval_hours),
+        );
         if self.last_update_check_unix > 0 {
-            out.push_str(&format!(
-                "last_update_check_unix={}\r\n",
-                self.last_update_check_unix
-            ));
+            push_kv_u64(&mut out, "last_update_check_unix", self.last_update_check_unix);
         }
         if let Some(ref ver) = self.skipped_update_version {
-            out.push_str(&format!("skipped_update_version={ver}\r\n"));
+            push_kv_str(&mut out, "skipped_update_version", ver);
         }
-        out.push_str(&format!("autostart={}\r\n", self.autostart));
-        out.push_str(&format!("widget_enabled={}\r\n", self.widget_enabled));
-        out.push_str(&format!("widget_style={}\r\n", widget_style_to_str(self.widget_style)));
-        out.push_str(&format!("widget_x={}\r\n", self.widget_x));
-        out.push_str(&format!("widget_y={}\r\n", self.widget_y));
-        out.push_str(&format!("taskbar_bar_enabled={}\r\n", self.taskbar_bar_enabled));
-        out.push_str(&format!(
-            "taskbar_bar_style={}\r\n",
-            widget_style_to_str(self.taskbar_bar_style)
-        ));
+        push_kv_bool(&mut out, "autostart", self.autostart);
+        push_kv_bool(&mut out, "widget_enabled", self.widget_enabled);
+        push_kv_str(&mut out, "widget_style", widget_style_to_str(self.widget_style));
+        push_kv_i32(&mut out, "widget_x", self.widget_x);
+        push_kv_i32(&mut out, "widget_y", self.widget_y);
+        push_kv_bool(&mut out, "taskbar_bar_enabled", self.taskbar_bar_enabled);
+        push_kv_str(
+            &mut out,
+            "taskbar_bar_style",
+            widget_style_to_str(self.taskbar_bar_style),
+        );
 
         let mut keys: Vec<&String> = self.devices.keys().collect();
         keys.sort();
         for id in keys {
             if let Some(p) = self.devices.get(id) {
-                out.push_str(&format!("\r\n[device:{id}]\r\n"));
-                let pol = match p.refresh_policy {
-                    RefreshPolicy::Adaptive => "adaptive".to_string(),
-                    RefreshPolicy::Seconds(s) => format!("{s}"),
-                };
-                out.push_str(&format!("refresh={pol}\r\n"));
-                out.push_str(&format!("low={}\r\n", p.low_threshold));
-                out.push_str(&format!("critical={}\r\n", p.critical_threshold));
-                out.push_str(&format!("notify_full={}\r\n", p.notify_on_full));
-                out.push_str(&format!("show_in_widget={}\r\n", p.show_in_widget));
+                out.push_str("\r\n[device:");
+                out.push_str(id);
+                out.push_str("]\r\n");
+                match p.refresh_policy {
+                    RefreshPolicy::Adaptive => push_kv_str(&mut out, "refresh", "adaptive"),
+                    RefreshPolicy::Seconds(s) => push_kv_u64(&mut out, "refresh", u64::from(s)),
+                }
+                push_kv_u64(&mut out, "low", u64::from(p.low_threshold));
+                push_kv_u64(&mut out, "critical", u64::from(p.critical_threshold));
+                push_kv_bool(&mut out, "notify_full", p.notify_on_full);
+                push_kv_bool(&mut out, "show_in_widget", p.show_in_widget);
                 if let Some(name) = &p.custom_name {
-                    out.push_str(&format!("name={name}\r\n"));
+                    push_kv_str(&mut out, "name", name);
                 }
                 if let Some(kind) = p.custom_kind {
-                    out.push_str(&format!("kind={}\r\n", device_kind_to_str(kind)));
+                    push_kv_str(&mut out, "kind", device_kind_to_str(kind));
                 }
                 if p.hidden {
-                    out.push_str("hidden=true\r\n");
+                    push_kv_str(&mut out, "hidden", "true");
                 }
                 if let Some(rate) = p.drain_rate_hundredths
                     && (5..=4000).contains(&rate)
                 {
-                    out.push_str(&format!("drain_rate={rate}\r\n"));
+                    push_kv_u64(&mut out, "drain_rate", u64::from(rate));
                 }
                 if let Some(ts) = p.endurance_anchor_ts
                     && ts > 0
                 {
-                    out.push_str(&format!("endurance_anchor_ts={ts}\r\n"));
+                    push_kv_u64(&mut out, "endurance_anchor_ts", ts);
                 }
                 if let Some(pct) = p.endurance_anchor_pct
                     && pct <= 100
                 {
-                    out.push_str(&format!("endurance_anchor_pct={pct}\r\n"));
+                    push_kv_u64(&mut out, "endurance_anchor_pct", u64::from(pct));
                 }
                 if let Some(act) = p.endurance_active_secs
                     && act > 0
                 {
-                    out.push_str(&format!("endurance_active_secs={act}\r\n"));
+                    push_kv_u64(&mut out, "endurance_active_secs", act);
                 }
             }
         }
