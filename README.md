@@ -3,15 +3,15 @@
   <h1>Volti · 伏微</h1>
   <p>
     <strong>Windows 11 原生轻量无线外设电量监控工具</strong><br />
-    纯 Rust + Direct2D 打造 · 覆盖鼠标 / 键盘 / 耳机 / 手柄 / 音箱 · 支持 2.4GHz / 蓝牙 / 星闪 / Xbox 等协议 · 回收私有工作集仅 <b>0.25 MB</b>（常驻总工作集 <b>0.37 MB</b> / 私有提交 ~<b>5.0 MB</b>）、<b>0%–0.3%</b> 空闲 CPU、<b>654.5 KB</b> 单文件即用
+    纯 Rust + Direct2D 打造 · 覆盖鼠标 / 键盘 / 耳机 / 手柄 / 音箱 · 支持 2.4GHz / 蓝牙 / 星闪 / Xbox 等协议 · 全屏切出回收私有工作集低至 <b>0.10 MB</b>（常驻总工作集 <b>0.15–0.37 MB</b> / 私有提交 <b>4.84 MB</b>）、<b>0%</b> 空闲 CPU、<b>657.0 KB</b> 单文件即用
   </p>
   <p>
-    <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.8" src="https://img.shields.io/badge/release-v0.2.8-8CA3BE?style=flat-square" /></a>
+    <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.9" src="https://img.shields.io/badge/release-v0.2.9-8CA3BE?style=flat-square" /></a>
     <a href="LICENSE"><img alt="License GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0-007EC6?style=flat-square" /></a>
     <img alt="Platform Windows 10/11 x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-007EC6?style=flat-square" />
-    <img alt="Binary 654.5 KB" src="https://img.shields.io/badge/size-654.5%20KB-44CC11?style=flat-square" />
-    <img alt="Idle CPU 0.01%" src="https://img.shields.io/badge/idle%20CPU-~0.01%25-44CC11?style=flat-square" />
-    <img alt="Idle RAM 0.25 MB trimmed" src="https://img.shields.io/badge/idle%20RAM-0.25%20MB-6366F1?style=flat-square" />
+    <img alt="Binary 657.0 KB" src="https://img.shields.io/badge/size-657.0%20KB-44CC11?style=flat-square" />
+    <img alt="Idle CPU ~0%" src="https://img.shields.io/badge/idle%20CPU-~0%25-44CC11?style=flat-square" />
+    <img alt="Idle RAM 0.10 MB trimmed" src="https://img.shields.io/badge/idle%20RAM-0.10%20MB-6366F1?style=flat-square" />
   </p>
   <p>
     <b>简体中文</b> ·
@@ -67,19 +67,19 @@
 
 ---
 
-## 实测性能与体积（v0.2.8）
+## 实测性能与体积（v0.2.9）
 
 以下数据均基于 Release 产物（`target\release\volti.exe`，Windows 11 x64，16 逻辑核心实机真实采样）：
 
 | 指标 | 实测数据 | 说明 |
 | --- | --- | --- |
-| **独立可执行文件** | **654.50 KB**（`670,208 B`） | 静态链接 `libvcruntime`（仅用系统内置 UCRT）、剔除 `Command`/`float fmt` 膨胀与路径前缀，开启 `/DEBUG:NONE` 与 `/OPT:ICF=10` |
-| **便携压缩包（ZIP）** | **349.35 KB**（`357,733 B`） | 含 `volti.exe`、`LICENSE` 与第三方声明 |
+| **独立可执行文件** | **657.00 KB**（`672,768 B`） | 静态链接 `libvcruntime`（仅用系统内置 UCRT）、剔除 `Command`/`float fmt` 膨胀与路径前缀，开启 `/DEBUG:NONE` 与 `/OPT:ICF=10` |
+| **便携压缩包（ZIP）** | **350.97 KB**（`359,391 B`） | 含 `volti.exe`、`LICENSE` 与第三方声明 |
 | **安装程序（Inno Setup）** | **~2.25 MB** | 简体中文 / 英文双语自动适配，Per-User 安装无需 UAC 权限（GitHub Releases / CI 产物自带） |
-| **面板回收后私有工作集** | **0.25 MB**（`--smoke-test` Private WS） | 面板与悬浮卡闲置 `1.2s` / 隐藏后自动释放 `D2dCanvas` 并执行 `K32EmptyWorkingSet` |
-| **静默常驻工作集 / 私有提交** | **0.37 MB WS / 5.05 MB Priv** | 常驻仅 `12` 线程 / `46` 模块；后台检查改用 `--update-check-worker` 短命子进程，主进程终身不加载 `winhttp`/TLS 库 |
-| **空闲 CPU 占用** | **~0%（5 秒 `15.63 ms`）** | `SetWinEventHook` 事件驱动全屏感知，用户闲置 `≥ 90s` 或息屏时自动挂起全部定时器与 HID 轮询 |
-| **单帧绘制耗时** | **~2.5–3.3 ms**（`2,520–3,278 µs`） | Direct2D 软件渲染，远低于 60Hz (`16.67 ms`) 与 120Hz (`8.33 ms`) 帧预算 |
+| **全屏切出回收后私有工作集** | **0.06–0.13 MB**（自检 `0.34 MB`） | 连续 3 轮全屏切入/退出实测 `PrivWS` 稳定在 `0.10 MB`，隐藏/关闭菜单即释放 Acrylic 与 `D2dCanvas` 并回收工作集 |
+| **静默常驻工作集 / 私有提交** | **0.15–0.37 MB WS / 4.84 MB Commit** | 主线程不跑 MTA COM、右键菜单关闭即销毁 `HWND`；更新检查完全隔离于 `--update-check-worker` 子进程 |
+| **空闲及切窗 CPU 占用** | **0.00 ms / 3s（高频切换同样 0.00 ms）** | `SetWinEventHook` + `200 ms` 全屏恢复防抖与 `DWMWA_CLOAK` 原子重绘，空闲 `≥ 90s` 或息屏挂起全部定时器 |
+| **单帧绘制耗时** | **~3.0 ms**（`3,038 µs`） | Direct2D 软件渲染，远低于 60Hz (`16.67 ms`) 与 120Hz (`8.33 ms`) 帧预算 |
 | **PE 静态导入表** | **零 CRT / 零网络 / 零运行库依赖** | 无 `VCRUNTIME140.dll`，网络请求完全隔离在短命子进程中按需加载 |
 
 ---
@@ -88,11 +88,11 @@
 
 前往 [**GitHub Releases**](https://github.com/EvanRar/Volti/releases/latest) 或 [**国内镜像下载（Gitee Releases）**](https://gitee.com/Evanr5/Volti/releases) 选择以下任一方式获取：
 
-1. **安装版（推荐）**：下载 **`Volti-Setup-v0.2.8-x64.exe`**
+1. **安装版（推荐）**：下载 **`Volti-Setup-v0.2.9-x64.exe`**
    - 安装到 `%LOCALAPPDATA%\Programs\Volti`，**不弹出 UAC 权限框**；内置「简体中文 / English」语言选择框（按区域设置自动预选中文）；
    - 自动优雅关闭旧版本后覆盖升级，用户配置 `%APPDATA%\Volti\config.ini` 完整保留；
    - 支持从「Windows 设置 → 应用 → 已安装的应用」一键干净卸载。
-2. **绿色便携版**：下载 **`Volti-v0.2.8-x64-portable.zip`** 或单个 **`volti.exe`**
+2. **绿色便携版**：下载 **`Volti-v0.2.9-x64-portable.zip`** 或单个 **`volti.exe`**
    - 解压即运行；如需完全便携规则文件，将 `devices.ini` 放在 `volti.exe` 同目录即可。
 
 ---

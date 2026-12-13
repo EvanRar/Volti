@@ -20,10 +20,10 @@ use flyout::{
     FEVT_REFRESH_NOW, FEVT_SKIP_UPDATE, FlyoutWindow, WM_VOLT_FLYOUT_EVENT,
 };
 use menu::{
-    FluentMenuWindow, MCMD_CHECK_UPDATES, MCMD_EXIT, MCMD_OPEN_FLYOUT, MCMD_OPEN_SETTINGS,
-    MCMD_REFRESH, MCMD_SET_BACKDROP, MCMD_SET_BAR_STYLE, MCMD_SET_FLYOUT_MODE, MCMD_SET_THEME,
-    MCMD_SET_TRAY_STYLE, MCMD_SET_WIDGET_STYLE, MCMD_TOGGLE_AUTOSTART, MCMD_TOGGLE_BAR,
-    MCMD_TOGGLE_MULTI_TRAY, MCMD_TOGGLE_WIDGET, WM_VOLT_MENU_CMD,
+    FluentMenuWindow, MCMD_CHECK_UPDATES, MCMD_EXIT, MCMD_MENU_CLOSED, MCMD_OPEN_FLYOUT,
+    MCMD_OPEN_SETTINGS, MCMD_REFRESH, MCMD_SET_BACKDROP, MCMD_SET_BAR_STYLE, MCMD_SET_FLYOUT_MODE,
+    MCMD_SET_THEME, MCMD_SET_TRAY_STYLE, MCMD_SET_WIDGET_STYLE, MCMD_TOGGLE_AUTOSTART,
+    MCMD_TOGGLE_BAR, MCMD_TOGGLE_MULTI_TRAY, MCMD_TOGGLE_WIDGET, WM_VOLT_MENU_CMD,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -267,7 +267,6 @@ fn main() {
 
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
 
     let is_updated_relaunch = args.iter().any(|a| a == "--updated");
@@ -277,12 +276,10 @@ fn main() {
 
     if args.iter().any(|a| a == "--probe") {
         run_probe_cli();
-        unsafe { CoUninitialize() };
         return;
     }
     if args.iter().any(|a| a == "--smoke-test") {
         let code = run_smoke_test();
-        unsafe { CoUninitialize() };
         std::process::exit(code);
     }
     let show_on_launch = args.iter().any(|a| a == "--show");
@@ -322,7 +319,6 @@ fn main() {
                 let _ = CloseHandle(m);
             }
         }
-        unsafe { CoUninitialize() };
         return;
     }
 
@@ -335,7 +331,6 @@ fn main() {
             let _ = CloseHandle(m);
         }
     }
-    unsafe { CoUninitialize() };
 }
 
 fn attach_parent_console_if_needed() {
@@ -346,9 +341,11 @@ fn attach_parent_console_if_needed() {
 
 fn run_probe_cli() {
     attach_parent_console_if_needed();
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let cfg = AppConfig::load_default();
     let mut engine = VoltEngine::new();
     let report = engine.generate_probe_report(&cfg);
+    unsafe { CoUninitialize() };
 
     let out_dir = app_data_dir();
     let _ = std::fs::create_dir_all(&out_dir);
@@ -389,9 +386,11 @@ fn read_private_ws_hundredths_mb() -> u64 {
 
 fn run_smoke_test() -> i32 {
     attach_parent_console_if_needed();
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let cfg = AppConfig::load_default();
     let mut engine = VoltEngine::new();
     let res = engine.poll_once(&cfg, true);
+    unsafe { CoUninitialize() };
     let tray_ok = smoke_render_tray_hicon(&res.devices, &cfg);
 
     let bar_ok = TaskbarBarWindow::create(HWND::default(), &cfg, &res.devices)
@@ -446,6 +445,7 @@ struct HostAppState {
     last_tray_right_at: Option<Instant>,
     hdev_notifies: Vec<HDEVNOTIFY>,
     hpower_notify: HPOWERNOTIFY,
+    fg_hook: HWINEVENTHOOK,
     was_user_idle: bool,
     display_is_off: bool,
     update_busy: bool,
@@ -603,6 +603,7 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
         last_tray_right_at: None,
         hdev_notifies,
         hpower_notify,
+        fg_hook: core::ptr::null_mut(),
         was_user_idle: false,
         display_is_off: false,
         update_busy: false,
@@ -612,19 +613,7 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
         last_snapshot_at: None,
     });
 
-    FOREGROUND_NOTIFY_PENDING.store(false, Ordering::Release);
-    FOREGROUND_NOTIFY_HOST.store(host_hwnd.0 as isize, Ordering::Release);
-    let fg_hook = unsafe {
-        SetWinEventHook(
-            EVENT_SYSTEM_FOREGROUND,
-            EVENT_SYSTEM_FOREGROUND,
-            HMODULE::default(),
-            win_event_foreground_proc,
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-        )
-    };
+    host_state.sync_foreground_hook(host_hwnd);
 
     unsafe {
         SetWindowLongPtrW(host_hwnd, GWLP_USERDATA, (&*host_state) as *const HostAppState as isize);
@@ -771,10 +760,12 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
     }
 
     FOREGROUND_NOTIFY_HOST.store(0, Ordering::Release);
-    if !fg_hook.is_null() {
+    FOREGROUND_NOTIFY_PENDING.store(false, Ordering::Release);
+    if !host_state.fg_hook.is_null() {
         unsafe {
-            let _ = UnhookWinEvent(fg_hook);
+            let _ = UnhookWinEvent(host_state.fg_hook);
         }
+        host_state.fg_hook = core::ptr::null_mut();
     }
 
     host_state.stop_flag.store(true, Ordering::Release);
@@ -793,6 +784,32 @@ fn run_resident_app(show_on_launch: bool, show_msg_id: u32) {
 }
 
 impl HostAppState {
+    fn sync_foreground_hook(&mut self, host_hwnd: HWND) {
+        let want = self.cfg.taskbar_bar_enabled || self.cfg.widget_enabled;
+        if want && self.fg_hook.is_null() {
+            FOREGROUND_NOTIFY_PENDING.store(false, Ordering::Release);
+            FOREGROUND_NOTIFY_HOST.store(host_hwnd.0 as isize, Ordering::Release);
+            self.fg_hook = unsafe {
+                SetWinEventHook(
+                    EVENT_SYSTEM_FOREGROUND,
+                    EVENT_SYSTEM_FOREGROUND,
+                    HMODULE::default(),
+                    win_event_foreground_proc,
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                )
+            };
+        } else if !want && !self.fg_hook.is_null() {
+            FOREGROUND_NOTIFY_HOST.store(0, Ordering::Release);
+            FOREGROUND_NOTIFY_PENDING.store(false, Ordering::Release);
+            unsafe {
+                let _ = UnhookWinEvent(self.fg_hook);
+            }
+            self.fg_hook = core::ptr::null_mut();
+        }
+    }
+
     fn sync_idle_timer_pause(&mut self) {
         let pause = self.was_user_idle || self.display_is_off;
         self.taskbar_bar.set_sync_paused(pause);
@@ -869,8 +886,16 @@ impl HostAppState {
                 }
             }
         } else {
-            self.widget = None;
+            if self.widget.take().is_some()
+                && !self.flyout.is_visible()
+                && !self.menu.as_ref().is_some_and(|m| m.is_visible())
+            {
+                unsafe {
+                    let _ = K32EmptyWorkingSet(GetCurrentProcess());
+                }
+            }
         }
+        self.sync_foreground_hook(host_hwnd);
     }
 
     fn trigger_rescan(&self) {
@@ -1410,6 +1435,16 @@ unsafe extern "system" fn host_wnd_proc(
                         st.sync_all_views(hwnd);
                     }
                 }
+                MCMD_MENU_CLOSED => {
+                    if !st.menu.as_ref().is_some_and(|m| m.is_visible()) {
+                        st.menu = None;
+                        if !st.flyout.is_visible() {
+                            unsafe {
+                                let _ = K32EmptyWorkingSet(GetCurrentProcess());
+                            }
+                        }
+                    }
+                }
                 MCMD_EXIT => {
                     st.tray.remove();
                     unsafe {
@@ -1437,12 +1472,20 @@ unsafe extern "system" fn host_wnd_proc(
                     }
                 }
                 FEVT_EXPORT_PROBE => {
-                    let mut engine = VoltEngine::new();
-                    let report = engine.generate_probe_report(&st.cfg);
+                    let cfg_snap = st.cfg.clone();
+                    let report = std::thread::spawn(move || {
+                        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                        let mut engine = VoltEngine::new();
+                        let out = engine.generate_probe_report(&cfg_snap);
+                        unsafe { CoUninitialize() };
+                        out
+                    })
+                    .join()
+                    .unwrap_or_default();
                     let dir = app_data_dir();
                     let _ = std::fs::create_dir_all(&dir);
                     let path = dir.join("probe.txt");
-                    let ok = std::fs::write(&path, report).is_ok();
+                    let ok = !report.is_empty() && std::fs::write(&path, report).is_ok();
                     let msg = if st.cfg.locale == Locale::ZhCn {
                         if ok {
                             format!("已导出至 {}", path.display())
@@ -1611,6 +1654,14 @@ unsafe extern "system" fn host_wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            FOREGROUND_NOTIFY_HOST.store(0, Ordering::Release);
+            FOREGROUND_NOTIFY_PENDING.store(false, Ordering::Release);
+            if !st.fg_hook.is_null() {
+                unsafe {
+                    let _ = UnhookWinEvent(st.fg_hook);
+                }
+                st.fg_hook = core::ptr::null_mut();
+            }
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_IDLE_WATCH);
                 let _ = KillTimer(Some(hwnd), TIMER_WAKE_FROM_IDLE);

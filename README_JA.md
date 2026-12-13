@@ -3,15 +3,15 @@
   <h1>Volti</h1>
   <p>
     <strong>Windows 11 向け超軽量ネイティブ周辺機器バッテリーモニター</strong><br />
-    Pure Rust + Direct2D 製 · マウス / キーボード / ヘッドセット / ゲームパッド対応 · 2.4GHz / Bluetooth / NearLink / Xbox · 回収後 <b>0.25 MB</b>（常駐 WS <b>0.37 MB</b> / Private ~<b>5.0 MB</b>）・<b>~0% CPU</b>・<b>654.5 KB</b> 単一実行ファイル
+    Pure Rust + Direct2D 製 · マウス / キーボード / ヘッドセット / ゲームパッド対応 · 2.4GHz / Bluetooth / NearLink / Xbox · 全画面解除後 <b>0.10 MB</b>（常駐 WS <b>0.15–0.37 MB</b> / Commit <b>4.84 MB</b>）・<b>0% CPU</b>・<b>657.0 KB</b> 単一実行ファイル
   </p>
   <p>
-    <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.8" src="https://img.shields.io/badge/release-v0.2.8-8CA3BE?style=flat-square" /></a>
+    <a href="https://github.com/EvanRar/Volti/releases/latest"><img alt="Release v0.2.9" src="https://img.shields.io/badge/release-v0.2.9-8CA3BE?style=flat-square" /></a>
     <a href="LICENSE"><img alt="License GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0-007EC6?style=flat-square" /></a>
     <img alt="Platform Windows 10/11 x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-007EC6?style=flat-square" />
-    <img alt="Binary 654.5 KB" src="https://img.shields.io/badge/size-654.5%20KB-44CC11?style=flat-square" />
-    <img alt="Idle CPU ~0%" src="https://img.shields.io/badge/idle%20CPU-~0%25-44CC11?style=flat-square" />
-    <img alt="Idle RAM 0.25 MB trimmed" src="https://img.shields.io/badge/idle%20RAM-0.25%20MB-6366F1?style=flat-square" />
+    <img alt="Binary 657.0 KB" src="https://img.shields.io/badge/size-657.0%20KB-44CC11?style=flat-square" />
+    <img alt="Idle CPU 0%" src="https://img.shields.io/badge/idle%20CPU-0%25-44CC11?style=flat-square" />
+    <img alt="Idle RAM 0.10 MB trimmed" src="https://img.shields.io/badge/idle%20RAM-0.10%20MB-6366F1?style=flat-square" />
   </p>
   <p>
     <a href="README.md">简体中文</a> ·
@@ -60,22 +60,22 @@
 
 ---
 
-## 実測ベンチマーク（v0.2.8）
+## 実測ベンチマーク（v0.2.9）
 
 | 項目 | 実測値 | 備考 |
 | --- | --- | --- |
-| **単体実行ファイル** | **654.50 KB** (`670,208 B`) | `libvcruntime` 静的リンク、`Command`/浮動小数点フォーマッタ除去 & パスプレフィックス削減 |
-| **ZIP / インストーラー** | **349.35 KB** / **~2.25 MB** | ユーザー単位の Inno Setup インストーラー（UAC 不要） |
-| **パネル収納後メモリ** | **0.25 MB**（`--smoke-test` Private WS） | 非表示・アイドル 1.2s 後に `D2dCanvas` 解放 & ワーキングセット自動トリム |
-| **常駐メモリ / スレッド** | **0.37 MB WS / 5.05 MB Priv** (`12` スレッド) | 更新確認を短命サブプロセスへ分離し、常駐プロセスに `winhttp`/TLS DLL を一切読み込まない設計 |
-| **待機時 CPU 使用率** | **~0%** (5 秒 `15.63 ms`) | `SetWinEventHook` で全画面切替を即時検知し、90 秒無操作・画面消灯時はタイマーも停止 |
-| **フレーム描画時間** | **~2.5–3.3 ms** | Direct2D ソフトウェア描画（D3D11/DXGI オーバーヘッドなし） |
+| **単体実行ファイル** | **657.00 KB** (`672,768 B`) | `libvcruntime` 静的リンク、`Command`/浮動小数点フォーマッタ除去 & パスプレフィックス削減 |
+| **ZIP / インストーラー** | **350.97 KB** / **~2.25 MB** | ユーザー単位の Inno Setup インストーラー（UAC 不要） |
+| **全画面解除後メモリ** | **0.06–0.13 MB**（自検 `0.34 MB`） | 全画面 3 往復後も `0.10 MB` へ即時トリム、非表示時に Acrylic 解除 & 右クリックメニュー `HWND` を完全破棄 |
+| **常駐メモリ / スレッド** | **0.15–0.37 MB WS / 4.84 MB Commit** | UI スレッドから MTA COM 排除・非アクティブ浮動ウィジェット (`WS_EX_NOACTIVATE`)・サブプロセス更新 |
+| **待機・切替時 CPU** | **0.00 ms / 3s** | 高頻度ウィンドウ切替でも `0.00 ms`、`200 ms` デバウンス & `DWMWA_CLOAK` 原子描画でちらつきゼロ |
+| **フレーム描画時間** | **~3.0 ms** (`3,038 µs`) | Direct2D ソフトウェア描画（D3D11/DXGI オーバーヘッドなし） |
 
 ---
 
 ## ダウンロード & ソースビルド
 
-[**GitHub Releases**](https://github.com/EvanRar/Volti/releases/latest) または [**Gitee Releases ミラー**](https://gitee.com/Evanr5/Volti/releases) から **`Volti-Setup-v0.2.8-x64.exe`** あるいはポータブル版 **`Volti-v0.2.8-x64-portable.zip`** を取得できます（全成果物に `SHA256SUMS.txt` が付属し、Gitee / GitHub 自動フォールバック更新・**Google Gemini (Gemini 4 Neon 等) / OpenAI GPT (GPT-6.2 Astra 等)** 協働開発に対応）。
+[**GitHub Releases**](https://github.com/EvanRar/Volti/releases/latest) または [**Gitee Releases ミラー**](https://gitee.com/Evanr5/Volti/releases) から **`Volti-Setup-v0.2.9-x64.exe`** あるいはポータブル版 **`Volti-v0.2.9-x64-portable.zip`** を取得できます（全成果物に `SHA256SUMS.txt` が付属し、Gitee / GitHub 自動フォールバック更新・**Google Gemini (Gemini 4 Neon 等) / OpenAI GPT (GPT-6.2 Astra 等)** 協働開発に対応）。
 
 ```powershell
 cargo check --workspace

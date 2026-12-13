@@ -6,7 +6,7 @@ use volt_model::BackdropMode;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW,
-    DWMWA_CLOAKED, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TRANSITIONS_FORCEDISABLED,
+    DWMWA_CLOAK, DWMWA_CLOAKED, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TRANSITIONS_FORCEDISABLED,
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DwmExtendFrameIntoClientArea, DwmGetWindowAttribute, DwmSetWindowAttribute,
 };
@@ -179,6 +179,40 @@ pub fn disable_window_transitions(hwnd: HWND) {
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_TRANSITIONS_FORCEDISABLED,
+            &val as *const i32 as *const _,
+            core::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
+/// Releases Acrylic/Mica DWM backdrop state when a popup/overlay window is hidden.
+pub fn clear_window_chrome(hwnd: HWND) {
+    let zero_margins = MARGINS {
+        cxLeftWidth: 0,
+        cxRightWidth: 0,
+        cyTopHeight: 0,
+        cyBottomHeight: 0,
+    };
+    let sbt_none: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_NONE;
+    unsafe {
+        let _ = set_accent_policy(hwnd, ACCENT_DISABLED, 0, 0);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &sbt_none as *const _ as *const _,
+            core::mem::size_of_val(&sbt_none) as u32,
+        );
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &zero_margins);
+    }
+}
+
+/// Temporarily cloaks/uncloaks a window in DWM so frame painting completes before becoming visible.
+pub fn set_window_cloaked(hwnd: HWND, cloaked: bool) {
+    let val: i32 = if cloaked { 1 } else { 0 };
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
             &val as *const i32 as *const _,
             core::mem::size_of::<i32>() as u32,
         );

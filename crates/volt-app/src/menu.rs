@@ -8,7 +8,7 @@ use crate::widget::{
 use volt_core::AppConfig;
 use volt_model::{BackdropMode, Color, FlyoutMode, Locale, PointF, RectF, WidgetStyle};
 use volt_ui::ThemeTokens;
-use volt_ui::dwm::apply_window_chrome;
+use volt_ui::dwm::{apply_window_chrome, clear_window_chrome};
 use volt_ui::icons::{GlyphKind, draw_glyph};
 use volt_ui::pixel::{dip_to_px, dpi_scale};
 use volt_ui::render::D2dCanvas;
@@ -50,6 +50,7 @@ pub const MCMD_TOGGLE_WIDGET: usize = 6;
 pub const MCMD_TOGGLE_AUTOSTART: usize = 7;
 pub const MCMD_EXIT: usize = 8;
 pub const MCMD_CHECK_UPDATES: usize = 9;
+pub const MCMD_MENU_CLOSED: usize = 99;
 
 pub const MCMD_SET_BAR_STYLE: usize = 20;
 #[allow(dead_code)]
@@ -122,7 +123,6 @@ impl FluentMenuWindow {
 
         let stack_ptr: *mut MenuStack = &mut *stack;
         let hinst = unsafe { GetModuleHandleW(None)? };
-        let theme = ThemeTokens::resolve(cfg.theme_mode, None);
 
         for level_idx in 0..MAX_LEVELS {
             let binding = Box::new(LevelBinding {
@@ -154,7 +154,6 @@ impl FluentMenuWindow {
             let real_dpi = unsafe { GetDpiForWindow(hwnd) as f32 };
             stack.levels[level_idx].hwnd = hwnd;
             stack.levels[level_idx].dpi = if real_dpi > 0.0 { real_dpi } else { dpi };
-            apply_window_chrome(hwnd, theme.is_dark, cfg.backdrop);
             stack.bindings.push(binding);
         }
 
@@ -173,13 +172,7 @@ impl FluentMenuWindow {
 
     fn show_items_at(&mut self, cfg: &AppConfig, cursor_pt: POINT, root_items: Vec<MenuItem>) {
         self.stack.cfg = cfg.clone();
-        self.stack.close_all();
-        let theme = ThemeTokens::resolve(cfg.theme_mode, None);
-        for lvl in &self.stack.levels {
-            if !lvl.hwnd.is_invalid() {
-                apply_window_chrome(lvl.hwnd, theme.is_dark, cfg.backdrop);
-            }
-        }
+        self.stack.close_from_level(0);
         self.stack.open_level_at(0, root_items, cursor_pt, None);
         unsafe {
             let _ = SetForegroundWindow(self.stack.levels[0].hwnd);
@@ -280,6 +273,7 @@ impl MenuStack {
                 unsafe {
                     let _ = ShowWindow(lvl.hwnd, SW_HIDE);
                 }
+                clear_window_chrome(lvl.hwnd);
             }
         }
     }
@@ -290,6 +284,16 @@ impl MenuStack {
         if was_visible {
             unsafe {
                 let _ = K32EmptyWorkingSet(GetCurrentProcess());
+            }
+            if !self.host_hwnd.is_invalid() {
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(self.host_hwnd),
+                        WM_VOLT_MENU_CMD,
+                        WPARAM(MCMD_MENU_CLOSED),
+                        LPARAM(0),
+                    );
+                }
             }
         }
     }

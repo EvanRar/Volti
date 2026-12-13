@@ -3,6 +3,19 @@
 All notable changes to **Volti · 伏微** are documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.9] - 2026-12-13
+
+### 修复与优化
+- **彻底解决开启/隐藏悬浮组件与菜单后的资源及 CPU 滞留**：
+  - 为桌面悬浮组件（`WidgetWindow`）加上 `WS_EX_NOACTIVATE` 与 `MA_NOACTIVATE`，点击或拖动不再触发系统前景焦点与文本输入法框架（TSF）加载；同时拆分 `WM_CONTEXTMENU` 防止右键重复弹窗，并补充 `WM_CAPTURECHANGED` 防止异常丢捕获卡拖动。
+  - 主 UI 线程移除 `CoInitializeEx(COINIT_MULTITHREADED)`，仅在 `--probe`、`--smoke-test`、导出诊断短线程及后台采集线程按需使用 MTA；沙盒实测前台 30 次高频切换 CPU 从 `15.63 ms / 3s` 降至 **`0.00 ms / 3s`**。
+  - 右键菜单（`FluentMenuWindow`）取消对隐藏子菜单预先开启 Acrylic，并在关闭后通过 `MCMD_MENU_CLOSED` 彻底销毁全部 3 个菜单 `HWND`（实测连续 5 次开关零句柄 / GDI / USER 泄漏）；主面板与悬停卡片隐藏时调用 `clear_window_chrome` 释放 DWM Acrylic 合成状态，并即时停掉 `TIMER_CARET`。
+  - 新增 `sync_dock_timer` 与 `sync_foreground_hook`，任务栏组件关闭时停用 `TIMER_DOCK_SYNC`，两类桌面/任务栏组件均关闭时自动注销 `SetWinEventHook`；销毁桌面悬浮组件后立即回收工作集（由 `1.83 MB` 降至 `0.23 MB`）。
+- **修复全屏退出后任务栏组件短暂左偏、闪烁及空闲内存不回收**：
+  - 任务栏快路径缓存新增 `TrayNotifyWnd` 矩形（`last_notify_rc`）比对，仅坐标偏移时直接 `SetWindowPos` 零重绘挪位；全屏恢复引入 `200 ms` 防抖延迟（`TIMER_DOCK_SETTLE`）等待系统托盘完成重排后再显示，并在 `350 ms` 后补做一次 `TIMER_DOCK_POST_SETTLE` 兜底对齐。
+  - 在任务栏组件全屏隐藏、位移与无重绘恢复分支全量补齐 `schedule_ws_trim` 工作集回收。
+  - 桌面悬浮组件新增 `DWMWA_CLOAK`（`set_window_cloaked`）原子显示路径：先在 Cloak 隐身状态下完成 Acrylic 与 Direct2D 同步首帧绘制再一次性取消 Cloak，消除切出全屏后的空白闪烁，并将空闲回收由 `1200 ms` 缩至 `500 ms`。连续 3 轮全屏切入/退出实测私有工作集稳定回落至 **`0.06–0.13 MB`**。
+
 ## [0.2.8] - 2026-12-10
 
 ### 新增与优化

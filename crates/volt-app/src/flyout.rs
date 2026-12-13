@@ -19,7 +19,7 @@ use volt_ui::ThemeTokens;
 use volt_ui::controls::{
     draw_button, draw_device_row, draw_icon_button, draw_segmented_control, draw_toggle_switch,
 };
-use volt_ui::dwm::apply_window_chrome;
+use volt_ui::dwm::{apply_window_chrome, clear_window_chrome};
 use volt_ui::icons::{GlyphKind, draw_device_icon_outline, draw_glyph, draw_volti_brand_mark};
 use volt_ui::layout::{HitId, InteractionState, NodeKind};
 use volt_ui::pixel::{dip_to_px, dpi_scale};
@@ -427,6 +427,7 @@ impl Drop for FlyoutWindow {
         if !self.hwnd.is_invalid() {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_IDLE_TRIM);
+                let _ = KillTimer(Some(self.hwnd), TIMER_CARET);
                 let _ = SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
                 let _ = DestroyWindow(self.hwnd);
             }
@@ -661,7 +662,9 @@ impl FlyoutState {
             c.release_dib();
         }
         unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_CARET);
             let _ = ShowWindow(hwnd, SW_HIDE);
+            clear_window_chrome(hwnd);
             let _ = SetTimer(Some(hwnd), TIMER_IDLE_TRIM, 400, None);
         }
     }

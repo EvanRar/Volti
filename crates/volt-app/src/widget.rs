@@ -13,7 +13,9 @@ use volt_model::{
     PointF, PowerState, RectF, WidgetStyle,
 };
 use volt_ui::controls::{draw_device_outline_icon, draw_progress_bar};
-use volt_ui::dwm::{apply_window_chrome, disable_window_transitions};
+use volt_ui::dwm::{
+    apply_window_chrome, clear_window_chrome, disable_window_transitions, set_window_cloaked,
+};
 use volt_ui::icons::{GlyphKind, draw_glyph, draw_volti_brand_mark};
 use volt_ui::pixel::{dip_to_px, dpi_scale};
 use volt_ui::typography::{HAlign, TextStyle, VAlign};
@@ -29,12 +31,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
     GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GWLP_USERDATA, IDC_ARROW,
-    KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SPI_GETWORKAREA, SW_HIDE,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, SystemParametersInfoW, WM_CONTEXTMENU, WM_CREATE, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    KillTimer, LoadCursorW, MA_NOACTIVATE, PostMessageW, RegisterClassExW, SPI_GETWORKAREA,
+    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, WM_CAPTURECHANGED,
+    WM_CONTEXTMENU, WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 use windows::core::w;
 
@@ -76,6 +79,7 @@ pub fn desktop_widget_style_label(style: WidgetStyle, locale: Locale) -> &'stati
 
 const TIMER_WIDGET_FS: usize = 1;
 const TIMER_WIDGET_TRIM: usize = 2;
+const TIMER_WIDGET_RESTORE: usize = 3;
 const WIDGET_FS_MS: u32 = 2000;
 
 pub struct WidgetWindow {
@@ -96,6 +100,7 @@ struct WidgetState {
     drag_offset_x: i32,
     drag_offset_y: i32,
     hidden_for_fullscreen: bool,
+    pending_restore: bool,
     last_fs_fg: HWND,
     last_fs_fg_rc: RECT,
     sync_paused: bool,
@@ -129,6 +134,7 @@ impl WidgetWindow {
             drag_offset_x: 0,
             drag_offset_y: 0,
             hidden_for_fullscreen: false,
+            pending_restore: false,
             last_fs_fg: HWND::default(),
             last_fs_fg_rc: RECT::default(),
             sync_paused: false,
@@ -138,7 +144,7 @@ impl WidgetWindow {
         let hwnd = unsafe {
             let hinst = GetModuleHandleW(None)?;
             CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 w!("VoltiFloatingWidgetWindow"),
                 w!("Volti Widget"),
                 WS_POPUP,
@@ -161,12 +167,9 @@ impl WidgetWindow {
             state.dpi = real_dpi;
         }
         state.last_render_sig = state.compute_render_signature();
-        let theme = ThemeTokens::resolve(cfg.theme_mode, None);
-        apply_window_chrome(hwnd, theme.is_dark, cfg.backdrop);
+        state.reveal_atomically(hwnd);
         unsafe {
             let _ = SetTimer(Some(hwnd), TIMER_WIDGET_FS, WIDGET_FS_MS, None);
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            let _ = InvalidateRect(Some(hwnd), None, false);
         }
 
         Ok(Self { hwnd, state })
@@ -245,6 +248,7 @@ impl Drop for WidgetWindow {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_WIDGET_FS);
                 let _ = KillTimer(Some(self.hwnd), TIMER_WIDGET_TRIM);
+                let _ = KillTimer(Some(self.hwnd), TIMER_WIDGET_RESTORE);
                 let _ = SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
                 let _ = DestroyWindow(self.hwnd);
             }
@@ -254,6 +258,21 @@ impl Drop for WidgetWindow {
 }
 
 impl WidgetState {
+    fn reveal_atomically(&mut self, hwnd: HWND) {
+        if hwnd.is_invalid() {
+            return;
+        }
+        set_window_cloaked(hwnd, true);
+        let theme = ThemeTokens::resolve(self.cfg.theme_mode, None);
+        apply_window_chrome(hwnd, theme.is_dark, self.cfg.backdrop);
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = InvalidateRect(Some(hwnd), None, false);
+            let _ = UpdateWindow(hwnd);
+        }
+        set_window_cloaked(hwnd, false);
+    }
+
     fn sync_fullscreen(&mut self, hwnd: HWND) {
         if self.dragging || hwnd.is_invalid() {
             return;
@@ -279,17 +298,21 @@ impl WidgetState {
                 is_monitor_fullscreen_occluded(mon, mi.rcMonitor, None, &[hwnd, self.host_hwnd])
             };
             if occluded && !self.hidden_for_fullscreen {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_WIDGET_RESTORE);
+                }
+                self.pending_restore = false;
                 self.hidden_for_fullscreen = true;
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_HIDE);
                 }
+                clear_window_chrome(hwnd);
+                self.canvas = None;
                 schedule_widget_trim(hwnd);
-            } else if !occluded && self.hidden_for_fullscreen {
-                self.hidden_for_fullscreen = false;
+            } else if !occluded && self.hidden_for_fullscreen && !self.pending_restore {
+                self.pending_restore = true;
                 unsafe {
-                    let _ = InvalidateRect(Some(hwnd), None, false);
-                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                    let _ = UpdateWindow(hwnd);
+                    let _ = SetTimer(Some(hwnd), TIMER_WIDGET_RESTORE, 200, None);
                 }
             }
         }
@@ -404,7 +427,7 @@ fn resolve_initial_position(x: i32, y: i32, w_px: i32, h_px: i32) -> (i32, i32) 
 fn schedule_widget_trim(hwnd: HWND) {
     if !hwnd.is_invalid() {
         unsafe {
-            let _ = SetTimer(Some(hwnd), TIMER_WIDGET_TRIM, 1200, None);
+            let _ = SetTimer(Some(hwnd), TIMER_WIDGET_TRIM, 500, None);
         }
     }
 }
@@ -959,6 +982,40 @@ unsafe extern "system" fn widget_wnd_proc(
                 && let Some(st) = unsafe { ptr.as_mut() }
             {
                 st.sync_fullscreen(hwnd);
+            } else if wparam.0 == TIMER_WIDGET_RESTORE {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_WIDGET_RESTORE);
+                }
+                if let Some(st) = unsafe { ptr.as_mut() } {
+                    st.pending_restore = false;
+                    if st.hidden_for_fullscreen {
+                        let mon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY) };
+                        let mut mi = MONITORINFO {
+                            cbSize: core::mem::size_of::<MONITORINFO>() as u32,
+                            ..Default::default()
+                        };
+                        let occluded = unsafe { GetMonitorInfoW(mon, &mut mi).as_bool() }
+                            && unsafe {
+                                is_monitor_fullscreen_occluded(
+                                    mon,
+                                    mi.rcMonitor,
+                                    None,
+                                    &[hwnd, st.host_hwnd],
+                                )
+                            };
+                        if !occluded {
+                            st.hidden_for_fullscreen = false;
+                            st.reveal_atomically(hwnd);
+                        }
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_CAPTURECHANGED => {
+            if let Some(st) = unsafe { ptr.as_mut() } {
+                st.dragging = false;
             }
             LRESULT(0)
         }
@@ -1035,7 +1092,7 @@ unsafe extern "system" fn widget_wnd_proc(
             }
             LRESULT(0)
         }
-        WM_RBUTTONUP | WM_CONTEXTMENU => {
+        WM_RBUTTONUP => {
             if let Some(st) = unsafe { ptr.as_ref() } {
                 let mut pt = POINT::default();
                 unsafe {
@@ -1052,6 +1109,7 @@ unsafe extern "system" fn widget_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_CONTEXTMENU => LRESULT(0),
         WM_DPICHANGED => {
             if let Some(st) = unsafe { ptr.as_mut() } {
                 st.dpi = ((wparam.0 & 0xFFFF) as u32 as f32).max(96.0);

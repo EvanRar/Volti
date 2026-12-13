@@ -8,7 +8,9 @@ use volt_model::{
     PowerState, RectF, ThemeMode, WidgetStyle,
 };
 use volt_ui::controls::draw_device_outline_icon;
-use volt_ui::dwm::{apply_window_chrome, disable_window_transitions, is_window_cloaked};
+use volt_ui::dwm::{
+    apply_window_chrome, clear_window_chrome, disable_window_transitions, is_window_cloaked,
+};
 use volt_ui::icons::{GlyphKind, draw_glyph};
 use volt_ui::pixel::{dip_to_px, dpi_scale};
 use volt_ui::theme::detect_taskbar_dark_mode;
@@ -32,8 +34,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetLayeredWindowAttributes, GetWindow, GetWindowLongPtrW, GetWindowRect,
     HWND_TOPMOST, IDC_ARROW, IsIconic, IsWindowVisible, KillTimer, LWA_ALPHA, LoadCursorW,
     MA_NOACTIVATE, PostMessageW, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CREATE,
-    WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT,
     WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -43,6 +45,8 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_DOCK_SYNC: usize = 1;
 const TIMER_HOVER_TIP: usize = 2;
 const TIMER_TRIM_WS: usize = 3;
+const TIMER_DOCK_SETTLE: usize = 4;
+const TIMER_DOCK_POST_SETTLE: usize = 5;
 const DOCK_SYNC_MS: u32 = 2000;
 
 pub const WM_VOLT_BAR_CMD: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 30;
@@ -88,8 +92,11 @@ struct BarState {
     last_fg: HWND,
     last_tray_prev: HWND,
     last_tray_rc: RECT,
+    last_notify_rc: RECT,
     last_occluded: bool,
+    pending_restore: bool,
     sync_paused: bool,
+    dock_timer_active: bool,
 }
 
 impl TaskbarBarWindow {
@@ -123,8 +130,11 @@ impl TaskbarBarWindow {
             last_fg: HWND::default(),
             last_tray_prev: HWND::default(),
             last_tray_rc: RECT::default(),
+            last_notify_rc: RECT::default(),
             last_occluded: false,
+            pending_restore: false,
             sync_paused: false,
+            dock_timer_active: false,
         });
 
         let owner_tray = unsafe {
@@ -153,10 +163,7 @@ impl TaskbarBarWindow {
         state.bar_hwnd = hwnd;
         crate::disable_window_ime(hwnd);
         disable_window_transitions(hwnd);
-
-        unsafe {
-            let _ = SetTimer(Some(hwnd), TIMER_DOCK_SYNC, DOCK_SYNC_MS, None);
-        }
+        state.sync_dock_timer(hwnd);
 
         let mut bar = Self { hwnd, state };
         bar.sync(cfg, devices);
@@ -166,6 +173,7 @@ impl TaskbarBarWindow {
     pub fn sync(&mut self, cfg: &AppConfig, devices: &[DeviceSnapshot]) {
         self.state.cfg = cfg.clone();
         self.state.devices = devices.to_vec();
+        self.state.sync_dock_timer(self.hwnd);
         let sig = self.state.compute_render_signature();
         let changed = sig != self.state.last_render_sig;
         if self.state.update_layout_and_render(self.hwnd, changed) && changed {
@@ -187,7 +195,9 @@ impl TaskbarBarWindow {
     }
 
     pub fn on_foreground_changed(&mut self) {
-        self.state.update_layout_and_render(self.hwnd, false);
+        if self.state.cfg.taskbar_bar_enabled {
+            self.state.update_layout_and_render(self.hwnd, false);
+        }
     }
 
     pub fn set_sync_paused(&mut self, paused: bool) {
@@ -195,14 +205,8 @@ impl TaskbarBarWindow {
             return;
         }
         self.state.sync_paused = paused;
-        unsafe {
-            if paused {
-                let _ = KillTimer(Some(self.hwnd), TIMER_DOCK_SYNC);
-            } else {
-                let _ = SetTimer(Some(self.hwnd), TIMER_DOCK_SYNC, DOCK_SYNC_MS, None);
-            }
-        }
-        if !paused {
+        self.state.sync_dock_timer(self.hwnd);
+        if !paused && self.state.cfg.taskbar_bar_enabled {
             self.state.update_layout_and_render(self.hwnd, false);
         }
     }
@@ -238,6 +242,8 @@ impl Drop for TaskbarBarWindow {
                 let _ = KillTimer(Some(self.hwnd), TIMER_DOCK_SYNC);
                 let _ = KillTimer(Some(self.hwnd), TIMER_HOVER_TIP);
                 let _ = KillTimer(Some(self.hwnd), TIMER_TRIM_WS);
+                let _ = KillTimer(Some(self.hwnd), TIMER_DOCK_SETTLE);
+                let _ = KillTimer(Some(self.hwnd), TIMER_DOCK_POST_SETTLE);
                 let _ = SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
                 let _ = DestroyWindow(self.hwnd);
             }
@@ -247,6 +253,24 @@ impl Drop for TaskbarBarWindow {
 }
 
 impl BarState {
+    fn sync_dock_timer(&mut self, hwnd: HWND) {
+        if hwnd.is_invalid() {
+            return;
+        }
+        let want = self.cfg.taskbar_bar_enabled && !self.sync_paused;
+        if want && !self.dock_timer_active {
+            unsafe {
+                let _ = SetTimer(Some(hwnd), TIMER_DOCK_SYNC, DOCK_SYNC_MS, None);
+            }
+            self.dock_timer_active = true;
+        } else if !want && self.dock_timer_active {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_DOCK_SYNC);
+            }
+            self.dock_timer_active = false;
+        }
+    }
+
     fn compute_render_signature(&self) -> u64 {
         let mut h: u64 = 0xCBF2_9CE4_8422_2325;
         let mut mix = |bytes: &[u8]| {
@@ -279,17 +303,33 @@ impl BarState {
     }
 
     fn update_layout_and_render(&mut self, hwnd: HWND, force_repaint: bool) -> bool {
+        let allow_immediate_show = force_repaint || self.last_w == 0;
+        self.update_layout_and_render_inner(hwnd, force_repaint, allow_immediate_show)
+    }
+
+    fn update_layout_and_render_inner(
+        &mut self,
+        hwnd: HWND,
+        force_repaint: bool,
+        allow_immediate_show: bool,
+    ) -> bool {
         if !force_repaint && self.visible && self.cfg.taskbar_bar_enabled && !self.last_occluded {
             unsafe {
                 if let Ok(shell_tray) = FindWindowW(w!("Shell_TrayWnd"), None)
                     && !shell_tray.is_invalid()
                     && IsWindowVisible(shell_tray).as_bool()
+                    && let Ok(notify_tray) =
+                        FindWindowExW(Some(shell_tray), None, w!("TrayNotifyWnd"), None)
+                    && !notify_tray.is_invalid()
                 {
                     let mut tray_rc = RECT::default();
+                    let mut notify_rc = RECT::default();
                     let fg = GetForegroundWindow();
                     let tray_prev = GetWindow(shell_tray, GW_HWNDPREV).unwrap_or_default();
                     if GetWindowRect(shell_tray, &mut tray_rc).is_ok()
+                        && GetWindowRect(notify_tray, &mut notify_rc).is_ok()
                         && tray_rc == self.last_tray_rc
+                        && notify_rc == self.last_notify_rc
                         && fg == self.last_fg
                         && tray_prev == self.last_tray_prev
                     {
@@ -301,6 +341,11 @@ impl BarState {
 
         let Some((shell_tray, x_px, y_px, w_px, h_px, dpi)) = self.compute_dock_geometry(hwnd)
         else {
+            self.pending_restore = false;
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_DOCK_SETTLE);
+                let _ = KillTimer(Some(hwnd), TIMER_DOCK_POST_SETTLE);
+            }
             self.hide_tip(hwnd);
             self.hovered = false;
             if self.visible {
@@ -308,24 +353,52 @@ impl BarState {
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_HIDE);
                 }
+                schedule_ws_trim(hwnd);
             }
             return true;
         };
 
-        let geom_changed = x_px != self.last_x
-            || y_px != self.last_y
-            || w_px != self.last_w
+        let size_or_dpi_changed = w_px != self.last_w
             || h_px != self.last_h
             || (dpi - self.last_dpi).abs() > 0.5;
+        let pos_changed = x_px != self.last_x || y_px != self.last_y;
 
-        if !force_repaint && !geom_changed && self.last_w > 0 {
+        if !force_repaint && !size_or_dpi_changed && self.last_w > 0 {
+            let was_hidden = !self.visible || !unsafe { IsWindowVisible(hwnd).as_bool() };
+            if was_hidden && !allow_immediate_show {
+                if !self.pending_restore {
+                    self.pending_restore = true;
+                    unsafe {
+                        let _ = SetTimer(Some(hwnd), TIMER_DOCK_SETTLE, 200, None);
+                    }
+                }
+                return true;
+            }
+            self.pending_restore = false;
             unsafe {
-                if !self.visible || !IsWindowVisible(hwnd).as_bool() {
+                if pos_changed {
+                    self.last_x = x_px;
+                    self.last_y = y_px;
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        x_px,
+                        y_px,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                if was_hidden {
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                     self.visible = true;
+                    let _ = SetTimer(Some(hwnd), TIMER_DOCK_POST_SETTLE, 350, None);
                 }
                 ensure_above_tray(hwnd, shell_tray);
                 self.last_tray_prev = GetWindow(shell_tray, GW_HWNDPREV).unwrap_or_default();
+            }
+            if was_hidden || pos_changed {
+                schedule_ws_trim(hwnd);
             }
             return true;
         }
@@ -388,10 +461,12 @@ impl BarState {
         drop(canvas);
 
         if rendered {
+            self.pending_restore = false;
             unsafe {
                 if !self.visible {
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                     self.visible = true;
+                    let _ = SetTimer(Some(hwnd), TIMER_DOCK_POST_SETTLE, 350, None);
                 }
                 ensure_above_tray(hwnd, shell_tray);
                 self.last_tray_prev = GetWindow(shell_tray, GW_HWNDPREV).unwrap_or_default();
@@ -409,10 +484,12 @@ impl BarState {
         }
         if self.tip_visible {
             self.tip_visible = false;
+            self.tip_chrome_key = None;
             if !self.tip_hwnd.is_invalid() {
                 unsafe {
                     let _ = ShowWindow(self.tip_hwnd, SW_HIDE);
                 }
+                clear_window_chrome(self.tip_hwnd);
             }
             schedule_ws_trim(bar_hwnd);
         }
@@ -592,6 +669,7 @@ impl BarState {
                 return None;
             }
             self.last_tray_rc = tray_rc;
+            self.last_notify_rc = notify_rc;
             self.last_fg = GetForegroundWindow();
             self.last_tray_prev = GetWindow(shell_tray, GW_HWNDPREV).unwrap_or_default();
 
@@ -1201,6 +1279,21 @@ unsafe extern "system" fn bar_wnd_proc(
                 && let Some(st) = unsafe { ptr.as_mut() }
             {
                 st.update_layout_and_render(hwnd, false);
+            } else if wparam.0 == TIMER_DOCK_SETTLE {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_DOCK_SETTLE);
+                }
+                if let Some(st) = unsafe { ptr.as_mut() } {
+                    st.pending_restore = false;
+                    st.update_layout_and_render_inner(hwnd, false, true);
+                }
+            } else if wparam.0 == TIMER_DOCK_POST_SETTLE {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_DOCK_POST_SETTLE);
+                }
+                if let Some(st) = unsafe { ptr.as_mut() } {
+                    st.update_layout_and_render(hwnd, false);
+                }
             } else if wparam.0 == TIMER_HOVER_TIP {
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_HOVER_TIP);
